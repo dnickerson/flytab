@@ -106,10 +106,13 @@ describe('ML alert persistence: 20 of the last 30 seconds', () => {
         expect(b._alertActive).toBe(false);
     });
 
-    it('seconds with no score (data hole, busy, timeout) do not count as anomalous', () => {
+    it('seconds with no score (data hole, busy, timeout) count neither way (review fix: 2/3 of scored seconds)', () => {
         for (let i = 0; i < 15; i++) second(true);
         for (let i = 0; i < 10; i++) { vi.advanceTimersByTime(1000); b._noteScore({ windowReady: true, phase: 'cruise', mlState: 'busy' }); }
-        for (let i = 0; i < 4; i++) second(true);        // 19 anomalous seconds in the last 29
+        for (let i = 0; i < 3; i++) second(false);
+        // 15 anomalous of 18 scored, the oldest 27 s old: alert (15*3 >= 18*2)
+        expect(b._alertActive).toBe(true);
+        for (let i = 0; i < 6; i++) second(false);       // window now drops seconds 1..4: 11 anomalous of 20 scored
         expect(b._alertActive).toBe(false);
     });
 

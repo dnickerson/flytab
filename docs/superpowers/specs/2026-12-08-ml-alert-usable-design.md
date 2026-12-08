@@ -41,6 +41,20 @@ why, so the pilot ignores it. Measured on the 12-03 and 12-07 flights
    page and the advisory text say Oil Pressure is excluded. Rule-based oil-pressure limits are not
    affected. Turn it off once the oil-pressure indication is checked against a second gauge.
 
+## Review fixes (2026-12-08)
+
+- **Rule on a slow feed.** The Pi falls back to HTTP polling every 2 s, giving at most 15 scored
+  seconds in 30, so "20 of 30" could never alert there. The rule is now: anomalous seconds ≥ 2/3 of
+  the scored seconds in the last 30 s, at least 10 of them, the oldest ≥ 19 s old. At a steady 1 Hz
+  this is exactly 20 of 30; seconds with no score count neither way.
+- **Scenario 6 with the exclusion.** The low-oil-pressure leg (< 20 psi) confirms with `scoreAll`
+  (the score with oil pressure in it) > threshold, so excluding oil pressure can't weaken it. The
+  MAP/RPM legs use the score as sent.
+- **Route-sheet engine card** follows the persistent alert (it flashed red on every anomalous sample).
+- **Banner order.** The "mostly X" banner is dispatched after the same sample's value-change advisory,
+  so it isn't overwritten; an excluded Oil Pressure gets no value-change advisory.
+- **Changing the exclusion resets the adapted thresholds** (learned on the other score).
+
 ## Not changed
 
 - Scenario 6 (physics + ML joint trigger) still uses the per-sample `anomaly`, so a physics alarm is

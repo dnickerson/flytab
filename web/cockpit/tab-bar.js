@@ -432,7 +432,7 @@ class TabBar {
             html += `<div class="ml-mon-row"><span>Anomaly Score</span><span>${r.score?.toFixed(4) ?? '—'}</span></div>`;
             html += `<div class="ml-mon-row"><span>Threshold</span><span>${r.threshold?.toFixed(4) ?? '—'}${r.thresholdAdapted ? ' (adapted)' : ''}</span></div>`;
             html += `<div class="ml-mon-row"><span>Anomaly</span><span style="color:${r.anomaly ? 'var(--status-danger)' : 'var(--status-ok)'}; font-weight:700">${r.anomaly ? 'YES' : 'No'}</span></div>`;
-            html += `<div class="ml-mon-row"><span>Alert (20 of 30 s)</span><span style="color:${ml._alertActive ? 'var(--status-danger)' : 'var(--status-ok)'}; font-weight:700">${ml._alertActive ? 'YES' : 'No'}</span></div>`;
+            html += `<div class="ml-mon-row"><span>Alert (most of last 30 s)</span><span style="color:${ml._alertActive ? 'var(--status-danger)' : 'var(--status-ok)'}; font-weight:700">${ml._alertActive ? 'YES' : 'No'}</span></div>`;
             if (Array.isArray(r.excluded) && r.excluded.length) {
                 html += `<div class="ml-mon-row"><span>Excluded</span><span>${r.excluded.join(', ')}</span></div>`;
             }

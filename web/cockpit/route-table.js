@@ -3896,15 +3896,19 @@ class RouteTable {
     _updateEngineStatusCard(result) {
         if (!this._engineCardEl || !result) return;
         const { phase, score, anomaly, windowReady } = result;
+        // Follow the ML badge: red only while the persistent alert is on (20 of 30 s,
+        // EngineMLBridge._noteScore), not on every anomalous sample; simulated at once.
+        const alert = result._simulated ? !!anomaly : !!this._engineML?._alertActive;
+        const feature = result._simulated ? null : this._engineML?._alertFeature;
 
         this._engineCardEl.className = 'engine-status-card';
         if (!windowReady) {
             this._engineCardEl.classList.add('engine-status-card--waiting');
             this._engineCardPhaseEl.textContent = `ML: warming up`;
             this._engineCardScoreEl.textContent = '';
-        } else if (anomaly) {
+        } else if (alert) {
             this._engineCardEl.classList.add('engine-status-card--alert');
-            this._engineCardPhaseEl.textContent = `\u26a0 ${(phase || 'ALERT').toUpperCase()}`;
+            this._engineCardPhaseEl.textContent = `\u26a0 ${(feature || phase || 'ALERT').toUpperCase()}`;
             this._engineCardScoreEl.textContent = score != null ? `${Math.round(score * 100)}%` : '';
         } else {
             this._engineCardEl.classList.add('engine-status-card--ok');

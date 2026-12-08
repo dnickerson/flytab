@@ -25,10 +25,12 @@ class EngineMLBridge {
     /** Samples further apart than this are not compared (frames come at 1 Hz, or every 2 s on HTTP fallback). */
     static MAX_SAMPLE_GAP_MS = 5000;
 
-    // ML:ALERT needs ALERT_MIN_SEC anomalous seconds out of the last ALERT_WINDOW_SEC
-    // (2026-12-08). One vote per wall-clock second; seconds with no score don't count.
+    // ML:ALERT needs a pattern anomalous for most of the last ALERT_WINDOW_SEC seconds
+    // (2026-12-08; rule in _noteScore). One vote per wall-clock second; seconds with no
+    // score count neither way.
     static ALERT_WINDOW_SEC = 30;
-    static ALERT_MIN_SEC = 20;
+    static ALERT_MIN_SEC = 20;      // the oldest anomalous second must be this old (+1): anomalous for 20 s
+    static ALERT_MIN_VOTES = 10;    // at least this many anomalous seconds (a 2 s HTTP-polled feed has 15 in 30 s)
 
     // Short badge labels for the model's feature names (anomaly_v2_metadata.json feature_cols).
     static FEATURE_LABELS = {
@@ -575,7 +577,10 @@ class EngineMLBridge {
     /**
      * Count this result toward the alert: one vote per wall-clock second (the newest
      * scored sample of that second), kept for ALERT_WINDOW_SEC seconds. The alert is on
-     * while at least ALERT_MIN_SEC of them were anomalous. Results without a score
+     * while the anomalous seconds are at least 2/3 of the scored seconds, at least
+     * ALERT_MIN_VOTES of them, and the oldest is at least ALERT_MIN_SEC - 1 s old. At a
+     * steady 1 Hz that is exactly 20 of the last 30; it also works on the Pi's 2 s HTTP
+     * fallback feed (15 scored seconds in 30), where "20 of 30" never could. Results without a score
      * (window filling, busy, timeout, error) add no vote. Returns
      * { active, started, featureChanged }.
      */
@@ -590,11 +595,16 @@ class EngineMLBridge {
         for (const k of this._anomSeconds.keys()) {
             if (k <= sec - EngineMLBridge.ALERT_WINDOW_SEC || k > sec) this._anomSeconds.delete(k);
         }
-        let n = 0;
-        for (const v of this._anomSeconds.values()) if (v.a) n++;
+        let n = 0, scoredN = 0, oldest = Infinity;
+        for (const [k, v] of this._anomSeconds) {
+            scoredN++;
+            if (v.a) { n++; if (k < oldest) oldest = k; }
+        }
         const was = this._alertActive;
         const prevFeature = this._alertFeature;
-        this._alertActive = n >= EngineMLBridge.ALERT_MIN_SEC;
+        this._alertActive = n >= EngineMLBridge.ALERT_MIN_VOTES
+            && n * 3 >= scoredN * 2
+            && sec - oldest >= EngineMLBridge.ALERT_MIN_SEC - 1;
         if (!this._alertActive) {
             this._alertFeature = null;
             this._alertShare = null;
@@ -654,16 +664,18 @@ class EngineMLBridge {
      */
     _afterScore(result, d) {
         const s = this._noteScore(result);
+        if (this._alertActive && result?.anomaly) {
+            const mlAdvisory = this._analyzeMLAnomaly(result, d);
+            if (mlAdvisory) this._dispatchAdvisory(mlAdvisory);
+        }
+        // After the value-change advisory: the banner shows one text at a time, and the
+        // cause of a new alert is the one the pilot must see.
         if (s.started || s.featureChanged) {
             this._dispatchAdvisory({
                 type: `ml_pattern_${this._alertFeature || 'unknown'}`,
                 message: this._alertMessage(),
                 severity: 'caution',
             });
-        }
-        if (this._alertActive && result?.anomaly) {
-            const mlAdvisory = this._analyzeMLAnomaly(result, d);
-            if (mlAdvisory) this._dispatchAdvisory(mlAdvisory);
         }
         return s;
     }
@@ -694,6 +706,9 @@ class EngineMLBridge {
             rpm: num(d.rpm ?? d.RPM ?? 0),
             mp: num(d.MP ?? d.manifold_pressure ?? d.mp ?? d.MAP ?? 0),
         };
+
+        // A sensor left out of the ML score gets no value-change advisory either.
+        if (Array.isArray(result.excluded) && result.excluded.includes('Oil Pressure')) delete params.oil_press;
 
         let maxDeviation = 0;
         let maxParam = null;
@@ -980,7 +995,9 @@ class EngineMLBridge {
      *   - RPM drop  >300 RPM since last sample
      *   - Oil press  <20 PSI
      *
-     * ML confirmation: result.anomaly === true
+     * ML confirmation: result.anomaly === true. With Oil Pressure left out of the score
+     * (Settings.mlExcludeOilPressure), the low-oil-pressure rule confirms with the score
+     * that still includes it (scoreAll > threshold), so the exclusion can't weaken it.
      */
     _checkEmergencyTrigger(d, sit, result, prev = null) {
         if (!result) return;
@@ -1010,9 +1027,12 @@ class EngineMLBridge {
                 console.warn(`[EngineML] Physics: RPM drop ${Math.round(prevRPM - curRPM)} detected`);
             }
         }
+        let mlConfirms = result.anomaly === true;
         if (oilPress !== null && oilPress > 0 && oilPress < 20) {
             physicsAlarm = true;
             console.warn(`[EngineML] Physics: Low oil pressure ${oilPress} PSI`);
+            if (Number.isFinite(result.scoreAll) && Number.isFinite(result.threshold)
+                && result.scoreAll > result.threshold) mlConfirms = true;
         }
 
         this._physicsAlarm = physicsAlarm;
@@ -1020,7 +1040,7 @@ class EngineMLBridge {
         // Joint trigger: physics AND ML must both confirm — airborne only.
         // Runup→idle drops >300 RPM on the ground and the 60-sample ML window
         // flags the transition as anomalous once ThresholdAdapter tightens.
-        if (physicsAlarm && result.anomaly === true && this._hasLaunched) {
+        if (physicsAlarm && mlConfirms && this._hasLaunched) {
             // AGL lower-bound guard: below 500 ft AGL, throttle retard during the landing
             // flare is indistinguishable from an engine failure by physics rules (same MAP
             // and RPM drop). _hasLaunched stays true while groundSpeed > 30 kts so the
@@ -1205,7 +1225,7 @@ class EngineMLBridge {
                 this._badgeEl.textContent = `ML:${result.phase || '...'}`;
                 this._badgeEl.style.color = 'var(--text-muted)';
             } else if (result._simulated ? result.anomaly : this._alertActive) {
-                // Persistent alert (20 of 30 s), named after its top feature when known.
+                // Persistent alert (see _noteScore), named after its top feature when known.
                 const label = !result._simulated && this._alertFeature
                     ? (EngineMLBridge.FEATURE_LABELS[this._alertFeature] || this._alertFeature)
                     : 'ALERT';

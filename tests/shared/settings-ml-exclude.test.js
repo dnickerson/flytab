@@ -63,3 +63,23 @@ describe('ConfigEditor: Engine ML card', () => {
         expect(Settings.mlExcludeOilPressure).toBe(true);
     });
 });
+
+describe('ConfigEditor: changing the exclusion resets the adapted thresholds', () => {
+    beforeEach(() => {
+        localStorage.clear();
+        globalThis.Settings = Settings;
+        globalThis.DiagLog = { log: vi.fn() };
+    });
+
+    it('thresholds learned on the other score definition are reset once per change', () => {
+        const resetThresholds = vi.fn();
+        window.engineML = { resetThresholds };
+        const el = document.createElement('div');
+        el.innerHTML = ConfigEditor._engineMlCard();
+        el.querySelector('#ce-ml-exclude-oil-press').checked = true;
+        ConfigEditor._saveEngineMl(el);
+        ConfigEditor._saveEngineMl(el);                  // unchanged: no second reset
+        expect(resetThresholds).toHaveBeenCalledTimes(1);
+        delete window.engineML;
+    });
+});

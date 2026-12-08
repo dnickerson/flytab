@@ -511,7 +511,6 @@ class ConfigEditor {
         </div>`;
     }
 
-    /** An IPv4 address or host name, with an optional :port -- nothing else. */
     /** Engine ML card: leave a known-bad sensor out of the ML score (2026-12-08). */
     static _engineMlCard() {
         const on = typeof Settings !== 'undefined' && Settings.mlExcludeOilPressure;
@@ -542,8 +541,12 @@ class ConfigEditor {
         if (typeof DiagLog !== 'undefined') {
             DiagLog.log('ml', el.checked ? 'Oil Pressure left out of the ML score' : 'Oil Pressure back in the ML score');
         }
+        // The adapted thresholds were learned on the other score (with / without oil
+        // pressure); start again from the trained ones.
+        if (typeof window !== 'undefined') window.engineML?.resetThresholds?.();
     }
 
+    /** An IPv4 address or host name, with an optional :port -- nothing else. */
     static validHost(v) {
         return /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/.test(String(v ?? ''));
     }
