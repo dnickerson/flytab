@@ -238,6 +238,8 @@ class ConfigEditor {
                 </div>
             </div>
         </div>`);
+        sections.push(ConfigEditor._engineMlCard());
+
         // Which route planner EDIT, Direct-To, procedures, Replan and REV open
         // (docs/superpowers/plans/2026-10-16-route-planner-replacement.md, step 2).
         const rpNew = this._cockpitConfig.routePlanner === 'new';
@@ -509,6 +511,46 @@ class ConfigEditor {
         </div>`;
     }
 
+    /** Engine ML card: leave a known-bad sensor out of the ML score (2026-12-08). */
+    static _engineMlCard() {
+        const on = typeof Settings !== 'undefined' && Settings.mlExcludeOilPressure;
+        return `<div class="ds-card">
+            <div class="ds-card-title">Engine ML</div>
+            <div class="ce-fields">
+                <div class="ce-field-row">
+                    <label class="ce-toggle-label" for="ce-ml-exclude-oil-press"
+                        style="min-height:var(--touch-min, 56px);display:flex;align-items:center;gap:12px">
+                        <input type="checkbox" id="ce-ml-exclude-oil-press" style="width:28px;height:28px"
+                            ${on ? 'checked' : ''}>
+                        Leave oil pressure out of the ML score
+                    </label>
+                </div>
+                <div class="ce-field-row" style="font-size:14px;color:var(--text-secondary)">
+                    For an oil-pressure reading you know is wrong (e.g. a faulty sender). The ML alert stops reacting to it; the oil-pressure limit warnings still work. Switch it off once the reading is fixed or confirmed.
+                </div>
+            </div>
+        </div>`;
+    }
+
+    /** Save the Engine ML card; logs a change to DiagLog. */
+    static _saveEngineMl(body) {
+        // Never throws: _save applies a Stratux IP change after this call.
+        try {
+            const el = body?.querySelector?.('#ce-ml-exclude-oil-press');
+            if (!el || typeof Settings === 'undefined') return;
+            if (Settings.mlExcludeOilPressure === el.checked) return;
+            Settings.mlExcludeOilPressure = el.checked;
+            if (typeof DiagLog !== 'undefined') {
+                DiagLog.log('ml', el.checked ? 'Oil Pressure left out of the ML score' : 'Oil Pressure back in the ML score');
+            }
+            // The adapted thresholds were learned on the other score (with / without oil
+            // pressure); start again from the trained ones.
+            if (typeof window !== 'undefined') window.engineML?.resetThresholds?.();
+        } catch (e) {
+            console.error('[ConfigEditor] Engine ML setting not saved:', e);
+        }
+    }
+
     /** An IPv4 address or host name, with an optional :port -- nothing else. */
     static validHost(v) {
         return /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/.test(String(v ?? ''));
@@ -551,6 +593,7 @@ class ConfigEditor {
                 if (homeIpEl) Settings.homeStratuxIp = homeIpEl.value.trim();
                 if (useHomeEl) Settings.useHomeStratux = useHomeEl.checked;
                 if (homeNoRecEl) Settings.homeStratuxNoRecord = homeNoRecEl.checked;
+                ConfigEditor._saveEngineMl(body);
                 // Switched on again, or a new home address: try the home Stratux again
                 if (stx && `${Settings.useHomeStratux}|${String(Settings.homeStratuxIp ?? '').trim()}` !== homeBefore) {
                     stx.resetHomeFallback?.();

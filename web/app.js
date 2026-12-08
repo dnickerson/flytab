@@ -3,7 +3,7 @@
  * Android Capacitor cockpit app. All data local. Pi for live telemetry only.
  */
 
-const FLYTAB_VERSION = 'v13.27';
+const FLYTAB_VERSION = 'v13.29';
 
 // === Diagnostic Logger (ring buffer in localStorage) ==========
 // Kept in memory and saved at most every FLUSH_MS (errors at once). Every log()
@@ -13,6 +13,10 @@ const FLYTAB_VERSION = 'v13.27';
 const DiagLog = (() => {
     const KEY = 'flypi_diag_log';
     const MAX = 1000; // max log entries
+    // A category listed here may hold at most this many entries once the log
+    // is full, so it can't evict everything else (12-03: Stratux reconnect
+    // messages at home pushed out the previous flight's entries).
+    const NOISY_CAPS = { stratux: 300 };
     const FLUSH_MS = 3000;
     const ERROR_FLUSH_MS = 1000;   // an error storm saves at most this often
     let entries = null;     // loaded on first use
@@ -26,6 +30,21 @@ const DiagLog = (() => {
         catch { entries = []; }
         if (!Array.isArray(entries)) entries = [];
         return entries;
+    }
+
+    /** Drop one entry: the oldest of a category over its cap, else the oldest. */
+    function _evictOne(list) {
+        const counts = {};
+        for (const e of list) {
+            if (e && Object.prototype.hasOwnProperty.call(NOISY_CAPS, e.cat)) counts[e.cat] = (counts[e.cat] || 0) + 1;
+        }
+        for (const cat of Object.keys(counts)) {
+            if (counts[cat] > NOISY_CAPS[cat]) {
+                list.splice(list.findIndex((e) => e && e.cat === cat), 1);
+                return;
+            }
+        }
+        list.shift();
     }
 
     function _flush() {
@@ -49,7 +68,7 @@ const DiagLog = (() => {
     window.addEventListener('pagehide', () => { if (timer) _flush(); });
 
     return {
-        MAX, FLUSH_MS, ERROR_FLUSH_MS,
+        MAX, NOISY_CAPS, FLUSH_MS, ERROR_FLUSH_MS,
         log(category, message, data) {
             const list = _load();
             // Copied now: the caller may change the object later, and one that
@@ -64,7 +83,7 @@ const DiagLog = (() => {
                 msg: message,
                 ...(data !== undefined ? { d } : {}),
             });
-            if (list.length > MAX) list.splice(0, list.length - MAX);
+            while (list.length > MAX) _evictOne(list);
             if (category === 'error') {
                 // An error is saved at once (if the app dies next, it's on record),
                 // but a storm of them at most every ERROR_FLUSH_MS.

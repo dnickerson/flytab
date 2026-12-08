@@ -68,6 +68,11 @@ class Settings {
     static get homeStratuxNoRecord() { return Settings.get('home_stratux_no_record') !== false; }
     static set homeStratuxNoRecord(v) { Settings.set('home_stratux_no_record', !!v); }
 
+    // Leave Oil Pressure out of the engine ML score (known-bad sensor; 2026-12-08).
+    // Off by default; kept until the pilot switches it off after the gauge check.
+    static get mlExcludeOilPressure() { return Settings.get('ml_exclude_oil_pressure') === true; }
+    static set mlExcludeOilPressure(v) { Settings.set('ml_exclude_oil_pressure', !!v); }
+
     // "Use the home Stratux": connect to homeStratuxIp instead of stratuxIp
     // (StratuxClient.ip). This session only, never saved: every start of FlyTab
     // (a restart after a crash in flight too) uses the in-flight Stratux IP.

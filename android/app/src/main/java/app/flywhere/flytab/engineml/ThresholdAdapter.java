@@ -16,7 +16,8 @@ import java.util.Map;
  * of score mean and variance per phase.
  *
  * Safety constraints:
- * - Adapted threshold can tighten (decrease) without limit — catches degradation earlier
+ * - Adapted threshold never drops below the trained threshold (2026-12-08; it used to
+ *   tighten without limit and ended up flagging most normal cruise)
  * - Adapted threshold can loosen (increase) at most 50% above the trained threshold
  * - Requires MIN_SAMPLES before adapting (avoids adapting to startup transients)
  * - Anomalous scores are excluded from the running stats (don't learn to ignore faults)
@@ -204,15 +205,17 @@ public class ThresholdAdapter {
         float stdDev = (float) Math.sqrt(stats.emaVariance);
         float adapted = stats.emaMean + SIGMA_MULTIPLIER * stdDev;
 
-        // Safety clamp: don't loosen beyond MAX_LOOSEN_FACTOR × trained
-        float trained = getTrainedThreshold(phase);
-        float maxThreshold = trained * MAX_LOOSEN_FACTOR;
-        adapted = Math.min(adapted, maxThreshold);
+        return clampAdapted(adapted, getTrainedThreshold(phase));
+    }
 
-        // No floor — allow tightening without limit
-        // (a consistently low-scoring engine should have a tight threshold)
-
-        return adapted;
+    /**
+     * Keep an adapted threshold within [trained, MAX_LOOSEN_FACTOR × trained].
+     * No tightening below trained (2026-12-08): with no floor, adapting only on
+     * below-threshold scores drove the cruise threshold 37% under trained and
+     * flagged ~99% of normal cruise, so the pilot learned to ignore the alert.
+     */
+    static float clampAdapted(float adapted, float trained) {
+        return Math.max(trained, Math.min(adapted, trained * MAX_LOOSEN_FACTOR));
     }
 
     private void saveState() {

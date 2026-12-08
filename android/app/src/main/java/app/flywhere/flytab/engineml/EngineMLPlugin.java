@@ -154,6 +154,17 @@ public class EngineMLPlugin extends Plugin {
                 try {
                     // Run inference — throws TimeoutException if interpreter.run() hangs
                     score = inferenceEngine.runInference(orderedWindow);
+                    // Features the pilot marked as a known-bad sensor are left out of the
+                    // score (MlScore). With none, the score is runInference's own MSE.
+                    float scoreAll = score;
+                    float[] featErr = inferenceEngine.getLastFeatureErrors();
+                    boolean[] excludedMask = MlScore.excludedMask(
+                            inferenceEngine.getFeatureCols(), excludedNames(call));
+                    boolean anyExcluded = false;
+                    for (boolean x : excludedMask) anyExcluded |= x;
+                    if (anyExcluded && featErr != null) {
+                        score = MlScore.score(featErr, excludedMask);
+                    }
                     float threshold = thresholdAdapter.getThreshold(phase);
                     anomaly = score > threshold;
                     scored = true;
@@ -169,6 +180,15 @@ public class EngineMLPlugin extends Plugin {
                     ret.put("anomaly", anomaly);
                     ret.put("latencyMs", inferenceEngine.getLastLatencyMs());
                     ret.put("thresholdAdapted", thresholdAdapter.isAdapted(phase));
+                    if (anyExcluded) {
+                        JSArray exArr = new JSArray();
+                        String[] cols = inferenceEngine.getFeatureCols();
+                        for (int i = 0; i < excludedMask.length && i < cols.length; i++) {
+                            if (excludedMask[i]) exArr.put(cols[i]);
+                        }
+                        ret.put("excluded", exArr);
+                        ret.put("scoreAll", scoreAll);
+                    }
 
                     // Feature errors (which component is anomalous)
                     float[] errors = inferenceEngine.getLastFeatureErrors();
@@ -240,6 +260,18 @@ public class EngineMLPlugin extends Plugin {
             thresholdAdapter.resetAll();
         }
         call.resolve(new JSObject().put("status", "ok"));
+    }
+
+    /** Feature names in processSample's optional "exclude" array; empty if absent or malformed. */
+    private static java.util.List<String> excludedNames(PluginCall call) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        JSArray arr = call.getArray("exclude");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            String n = arr.optString(i, null);
+            if (n != null && !n.isEmpty()) out.add(n);
+        }
+        return out;
     }
 
     /** Safe float extraction from PluginCall (handles nullable Double) */

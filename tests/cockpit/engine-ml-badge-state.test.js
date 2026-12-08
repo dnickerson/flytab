@@ -44,17 +44,36 @@ describe('ML badge vs mlState', () => {
         expect(DiagLog.log).not.toHaveBeenCalled();
     });
 
-    it('an anomaly still shows ML:ALERT', () => {
-        b._updateDisplay({ windowReady: true, phase: 'cruise', mlState: 'ok', score: 0.9, anomaly: true });
+    // 2026-12-08: the alert needs 20 anomalous seconds of the last 30 (engine-ml-alert.test.js).
+    // No featureErrors here, so the badge reads plain ML:ALERT.
+    const persistentAlert = () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-07T21:15:00Z'));
+        for (let i = 0; i < 20; i++) {
+            vi.advanceTimersByTime(1000);
+            const r = { windowReady: true, phase: 'cruise', mlState: 'ok', score: 0.9, anomaly: true };
+            b._noteScore(r);
+            b._updateDisplay(r);
+        }
+    };
+
+    it('a persistent anomaly still shows ML:ALERT', () => {
+        persistentAlert();
         expect(badge.textContent).toBe('ML:ALERT');
+        vi.useRealTimers();
     });
 
     // PR A review: only a real score may paint the badge green.
     it('an ML:ALERT is not wiped out by the samples skipped or timed out after it', () => {
-        b._updateDisplay({ windowReady: true, phase: 'cruise', mlState: 'ok', score: 0.9, anomaly: true });
-        b._updateDisplay({ windowReady: true, phase: 'cruise', mlState: 'busy' });
-        b._updateDisplay({ windowReady: true, phase: 'cruise', mlState: 'timeout' });
+        persistentAlert();
+        for (const mlState of ['busy', 'timeout']) {
+            vi.advanceTimersByTime(1000);
+            const r = { windowReady: true, phase: 'cruise', mlState };
+            b._noteScore(r);
+            b._updateDisplay(r);
+        }
         expect(badge.textContent).toBe('ML:ALERT');
+        vi.useRealTimers();
     });
 
     it('inference failing every sample: ML:ERR after a few, cleared by the next real score', () => {
