@@ -136,3 +136,71 @@ describe('DiagLog buffering: review fixes (#9)', () => {
         expect(localStorage.getItem(KEY)).toBeNull();
     });
 });
+
+// 12-03: 991 of 1,000 entries were Stratux reconnect messages logged at home,
+// which evicted the previous flight's diagnostics. The stratux category may
+// hold at most NOISY_CAPS.stratux entries once the log is full.
+describe('noisy-category cap', () => {
+    beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); });
+    afterEach(() => vi.useRealTimers());
+
+    const count = (list, cat) => list.filter((e) => e.cat === cat).length;
+
+    it('exposes NOISY_CAPS with stratux at 300', () => {
+        const D = makeDiagLog();
+        expect(D.NOISY_CAPS).toEqual({ stratux: 300 });
+    });
+
+    it('flooding with stratux keeps every other entry', () => {
+        const D = makeDiagLog();
+        D.log('engine', 'e0');
+        D.log('recorder', 'r0');
+        D.log('error', 'x0');
+        for (let i = 0; i < 2000; i++) D.log('stratux', `s${i}`);
+        vi.advanceTimersByTime(D.FLUSH_MS);
+        const s = stored();
+        expect(s).toHaveLength(1000);
+        const msgs = s.map((e) => e.msg);
+        expect(msgs).toContain('e0');
+        expect(msgs).toContain('r0');
+        expect(msgs).toContain('x0');
+        // 1000 - 3 others: the cap only bites when other categories need the room.
+        expect(count(s, 'stratux')).toBe(997);
+        expect(msgs[msgs.length - 1]).toBe('s1999');
+    });
+
+    it('others reclaim room from stratux', () => {
+        const D = makeDiagLog();
+        for (let i = 0; i < 1000; i++) { D.log('stratux', `s${i}`); vi.advanceTimersByTime(1); }
+        for (let i = 0; i < 900; i++) { D.log('engine', `e${i}`); vi.advanceTimersByTime(1); }
+        vi.advanceTimersByTime(D.FLUSH_MS);
+        const s = stored();
+        expect(s).toHaveLength(1000);
+        // First 700 engine adds each drop a stratux while stratux > 300; the
+        // next 200 drop the oldest overall, which is still stratux.
+        expect(count(s, 'engine')).toBe(900);
+        expect(count(s, 'stratux')).toBe(100);
+        expect(s[0].cat).toBe('stratux');
+        expect(s[0].msg).toBe('s900');
+        expect(s[s.length - 1].cat).toBe('engine');
+        for (let i = 1; i < s.length; i++) expect(s[i].t >= s[i - 1].t).toBe(true);
+    });
+
+    it('upgrade: a flooded log sheds stratux, not older engine entries', () => {
+        const base = Date.parse('2026-12-03T00:00:00Z');
+        const seed = [];
+        for (let i = 0; i < 9; i++) seed.push({ t: new Date(base + i * 1000).toISOString(), cat: 'engine', msg: `seed${i}` });
+        for (let i = 0; i < 991; i++) seed.push({ t: new Date(base + (9 + i) * 1000).toISOString(), cat: 'stratux', msg: `old${i}` });
+        localStorage.setItem(KEY, JSON.stringify(seed));
+        const D = makeDiagLog();
+        D.log('engine', 'new');
+        vi.advanceTimersByTime(D.FLUSH_MS);
+        const s = stored();
+        expect(s).toHaveLength(1000);
+        const msgs = s.map((e) => e.msg);
+        for (let i = 0; i < 9; i++) expect(msgs).toContain(`seed${i}`);
+        expect(count(s, 'stratux')).toBe(990);
+        expect(msgs).not.toContain('old0');
+        expect(msgs[msgs.length - 1]).toBe('new');
+    });
+});
