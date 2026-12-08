@@ -72,7 +72,7 @@ FlyTab connects automatically on app launch. The status bar at the top shows con
 | **FIS-B** | FIS-B being received: FlyTab got FIS-B weather (METAR, NEXRAD, NOTAM …) in the last 2 minutes, or the Stratux heard a FIS-B ground station in the last minute (978 traffic alone doesn't count) | — | No FIS-B received (on the ground, FIS-B is often out of range) |
 | **FLT / HOME / NET / OFFL** | FLT = Stratux reachable; HOME = home server reachable | NET = internet only | OFFL = no network |
 | **FAA data** (NASR / CIFP / PLATES / A/FD) | **FAA 12d** — every FAA product on the tablet current; days until the first one expires | Under 7 days left on one (**PLATES 4d**), A/FD pages not current (**A/FD OLD**) or a plate state not updated (**PLATES OLD**) | **PLATES EXP** (or NASR/CIFP/A/FD) — expired; **CIFP ??** — never synced. FAA data changes at 0901Z on the cycle date: that is when it turns red. Works offline, from what the tablet recorded at its last sync; refreshed every 10 minutes |
-| **ML** | Engine anomaly score normal | **ML:OFF**: anomaly scoring isn't running (ML not available, or a model run never returned and FlyTab turned it off). **ML:ERR**: scoring has failed 5 samples in a row. Either way the rule-based engine warnings and advisories continue; restart FlyTab on the ground | Anomaly detected |
+| **ML** | Engine anomaly score normal | **ML:OFF**: anomaly scoring isn't running (ML not available, or a model run never returned and FlyTab turned it off). **ML:ERR**: scoring has failed 5 samples in a row. Either way the rule-based engine warnings and advisories continue; restart FlyTab on the ground | Abnormal pattern for 20 of the last 30 s; names the reading, e.g. **ML:OIL P** |
 | **REC** | Flight recording active | — | Not recording |
 | **Temperature (°)** | Tablet surface below 40 °C | 40–50 °C (warm; normal in direct sun) | 50 °C or more: flashing, with a *TABLET HOT* warning |
 | **PI vX.X** | Hidden — Pi build matches what this app requires | Shown — connected Pi's software is older than this app needs | — |
@@ -287,7 +287,11 @@ The **engine advisory banner** (below the status bar, on any tab) shows engine w
   - once airborne, a sudden MAP drop of more than 3" or an RPM drop of more than 200
 
   They run even when the ML badge reads **ML:OFF**.
-- **ML anomaly warnings, in amber.** These appear when the ML anomaly detector finds an abnormal pattern, and name the value furthest from normal.
+- **ML anomaly warnings, in amber.** The ML badge turns red and flashes only when the pattern has been abnormal for **20 of the last 30 seconds**; a single odd second no longer sets it off. It then names the reading the model can least explain, e.g. **ML:OIL P** (oil pressure), **ML:CHT2**, **ML:FF** (fuel flow), and one amber banner says the same with its share of the score, e.g. *"Engine ML: unusual pattern, mostly Oil Pressure (40% of score)"*. A new banner appears only when an alert starts or the named reading changes. While the alert is on, further amber warnings name a value that has moved away from its last minute's average.
+
+**Leave oil pressure out of the ML score** (MORE → Configuration → Engine ML): for an oil-pressure reading you know is wrong, e.g. a faulty sender. The ML alert then ignores oil pressure; the red oil-pressure warning (below 25 psi) still works. The ML monitor marks it *(excluded)*, the alert banner ends *"Oil Pressure excluded."*, and the setting stays on until you switch it off, so switch it off once the reading is fixed or confirmed. While it is on, the flight recording's ML score is the score without oil pressure.
+
+The self-adjusting ML thresholds never go below the trained values (they used to tighten over time until normal cruise set off the alert).
 
 No engine warnings are raised while the ENG page shows **EDM NO DATA**. When the EDM goes quiet the Pi keeps resending its last reading, and judging that would just repeat an old warning.
 

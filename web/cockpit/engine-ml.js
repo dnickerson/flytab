@@ -25,6 +25,25 @@ class EngineMLBridge {
     /** Samples further apart than this are not compared (frames come at 1 Hz, or every 2 s on HTTP fallback). */
     static MAX_SAMPLE_GAP_MS = 5000;
 
+    // ML:ALERT needs ALERT_MIN_SEC anomalous seconds out of the last ALERT_WINDOW_SEC
+    // (2026-12-08). One vote per wall-clock second; seconds with no score don't count.
+    static ALERT_WINDOW_SEC = 30;
+    static ALERT_MIN_SEC = 20;
+
+    // Short badge labels for the model's feature names (anomaly_v2_metadata.json feature_cols).
+    static FEATURE_LABELS = {
+        'RPM': 'RPM', 'EGT 1': 'EGT1', 'EGT 2': 'EGT2', 'EGT 3': 'EGT3', 'EGT 4': 'EGT4',
+        'CHT 1': 'CHT1', 'CHT 2': 'CHT2', 'CHT 3': 'CHT3', 'CHT 4': 'CHT4',
+        'Oil Temp': 'OIL T', 'Oil Pressure': 'OIL P', 'Fuel Flow': 'FF',
+    };
+
+    /** Feature names left out of the ML score (MORE -> Configuration -> Engine ML). */
+    static _excludedFeatures() {
+        try {
+            return (typeof Settings !== 'undefined' && Settings.mlExcludeOilPressure) ? ['Oil Pressure'] : [];
+        } catch (_) { return []; }
+    }
+
     constructor() {
         this._plugin = window.Capacitor?.Plugins?.EngineML;
         this._initialized = false;
@@ -62,6 +81,14 @@ class EngineMLBridge {
         this._advisoryLog = [];               // ring buffer, last 20 advisories for debrief
         this._advisoryLogMax = 20;
         this._lastAdvisoryTime = {};          // type → timestamp, for per-type rate-limiting
+
+        // Persistent ML alert (2026-12-08): second → { a: anomalous?, fe: included feature
+        // errors of an anomalous second, or null } for the last ALERT_WINDOW_SEC.
+        this._anomSeconds = new Map();
+        this._alertActive = false;
+        this._alertFeature = null;            // feature name with the largest error, while alerting
+        this._alertShare = null;              // its share of the included errors, 0..1
+        this._alertExcluded = [];             // features the plugin left out of that score
 
         // Physics rules state — Scenario 6 emergency trigger
         this._physicsAlarm = false; // true when physics rule fired this cycle
@@ -413,17 +440,15 @@ class EngineMLBridge {
                 ground_speed: num(sit?.ground_speed ?? d.ground_speed ?? d.speed_kts ?? 0),
                 distance_nm: 0, // TODO: compute from route
                 phase,
+                exclude: EngineMLBridge._excludedFeatures(),
             });
 
             // no post-hoc override — result.phase now just echoes what was computed and sent
 
             this._lastResult = result;
 
-            // Layer 2+3: ML anomaly analysis with advisory template mapping
-            if (result.anomaly) {
-                const mlAdvisory = this._analyzeMLAnomaly(result, d);
-                if (mlAdvisory) this._dispatchAdvisory(mlAdvisory);
-            }
+            // Layer 2+3: persistent alert, its cause, and value-change advisories
+            this._afterScore(result, d);
 
             this._updateDisplay(result);
 
@@ -543,6 +568,104 @@ class EngineMLBridge {
         }
 
         return advisories;
+    }
+
+    // ========== Persistent ML alert (2026-12-08) ==========
+
+    /**
+     * Count this result toward the alert: one vote per wall-clock second (the newest
+     * scored sample of that second), kept for ALERT_WINDOW_SEC seconds. The alert is on
+     * while at least ALERT_MIN_SEC of them were anomalous. Results without a score
+     * (window filling, busy, timeout, error) add no vote. Returns
+     * { active, started, featureChanged }.
+     */
+    _noteScore(result, now = Date.now()) {
+        const sec = Math.floor(now / 1000);
+        const isScored = !!result && result.windowReady && result.mlState === 'ok' && Number.isFinite(result.score);
+        if (isScored) {
+            const a = !!result.anomaly;
+            this._anomSeconds.set(sec, { a, fe: a ? EngineMLBridge._includedErrors(result) : null });
+            if (a) this._alertExcluded = Array.isArray(result.excluded) ? [...result.excluded] : [];
+        }
+        for (const k of this._anomSeconds.keys()) {
+            if (k <= sec - EngineMLBridge.ALERT_WINDOW_SEC || k > sec) this._anomSeconds.delete(k);
+        }
+        let n = 0;
+        for (const v of this._anomSeconds.values()) if (v.a) n++;
+        const was = this._alertActive;
+        const prevFeature = this._alertFeature;
+        this._alertActive = n >= EngineMLBridge.ALERT_MIN_SEC;
+        if (!this._alertActive) {
+            this._alertFeature = null;
+            this._alertShare = null;
+            this._alertExcluded = [];
+        } else {
+            // Name the feature with the largest error summed over the anomalous seconds in
+            // the window, so one odd second can't flip the name back and forth.
+            const top = this._windowTopFeature();
+            this._alertFeature = top ? top.name : null;
+            this._alertShare = top ? top.share : null;
+        }
+        return {
+            active: this._alertActive,
+            started: this._alertActive && !was,
+            featureChanged: this._alertActive && was && this._alertFeature !== prevFeature,
+        };
+    }
+
+    /** A result's featureErrors without the excluded ones: Map name → error, or null if none. */
+    static _includedErrors(result) {
+        const excluded = new Set(Array.isArray(result?.excluded) ? result.excluded : []);
+        const m = new Map();
+        for (const f of (Array.isArray(result?.featureErrors) ? result.featureErrors : [])) {
+            if (f && !excluded.has(f.name) && Number.isFinite(f.error) && f.error >= 0) m.set(f.name, f.error);
+        }
+        return m.size ? m : null;
+    }
+
+    /** Feature with the largest error summed over the window's anomalous seconds, and its share. */
+    _windowTopFeature() {
+        const sums = new Map();
+        let total = 0;
+        for (const v of this._anomSeconds.values()) {
+            if (!v.a || !v.fe) continue;
+            for (const [name, e] of v.fe) { sums.set(name, (sums.get(name) || 0) + e); total += e; }
+        }
+        let top = null;
+        for (const [name, sum] of sums) if (!top || sum > top.sum) top = { name, sum };
+        return top ? { name: top.name, share: total > 0 ? top.sum / total : null } : null;
+    }
+
+    /** Pilot-facing text for the current alert. */
+    _alertMessage() {
+        let msg = 'Engine ML: unusual pattern';
+        if (this._alertFeature) {
+            msg += `, mostly ${this._alertFeature}`;
+            if (this._alertShare != null) msg += ` (${Math.round(this._alertShare * 100)}% of score)`;
+        }
+        if (this._alertExcluded.length) msg += `. ${this._alertExcluded.join(', ')} excluded.`;
+        return msg;
+    }
+
+    /**
+     * After each plugin result: update the persistent alert; when one starts or its top
+     * feature changes, show one banner naming the cause; while it is on, also run the
+     * value-change advisories (_analyzeMLAnomaly).
+     */
+    _afterScore(result, d) {
+        const s = this._noteScore(result);
+        if (s.started || s.featureChanged) {
+            this._dispatchAdvisory({
+                type: `ml_pattern_${this._alertFeature || 'unknown'}`,
+                message: this._alertMessage(),
+                severity: 'caution',
+            });
+        }
+        if (this._alertActive && result?.anomaly) {
+            const mlAdvisory = this._analyzeMLAnomaly(result, d);
+            if (mlAdvisory) this._dispatchAdvisory(mlAdvisory);
+        }
+        return s;
     }
 
     // ========== Layer 2: ML Anomaly Analysis ==========
@@ -1081,12 +1204,20 @@ class EngineMLBridge {
             if (!result.windowReady) {
                 this._badgeEl.textContent = `ML:${result.phase || '...'}`;
                 this._badgeEl.style.color = 'var(--text-muted)';
-            } else if (result.anomaly) {
-                this._badgeEl.textContent = `ML:ALERT`;
+            } else if (result._simulated ? result.anomaly : this._alertActive) {
+                // Persistent alert (20 of 30 s), named after its top feature when known.
+                const label = !result._simulated && this._alertFeature
+                    ? (EngineMLBridge.FEATURE_LABELS[this._alertFeature] || this._alertFeature)
+                    : 'ALERT';
+                this._badgeEl.textContent = `ML:${label}`;
+                this._badgeEl.title = result._simulated ? '' : this._alertMessage();
                 this._badgeEl.style.color = 'var(--status-danger)';
                 this._badgeEl.style.animation = 'thermal-flash 1s infinite';
             } else {
                 this._badgeEl.textContent = `ML:${result.phase || 'OK'}`;
+                const ex = Array.isArray(result.excluded) && result.excluded.length
+                    ? `${result.excluded.join(', ')} excluded from the ML score` : '';
+                this._badgeEl.title = ex;
                 this._badgeEl.style.color = 'var(--status-ok)';
                 this._badgeEl.style.animation = '';
             }

@@ -432,6 +432,10 @@ class TabBar {
             html += `<div class="ml-mon-row"><span>Anomaly Score</span><span>${r.score?.toFixed(4) ?? '—'}</span></div>`;
             html += `<div class="ml-mon-row"><span>Threshold</span><span>${r.threshold?.toFixed(4) ?? '—'}${r.thresholdAdapted ? ' (adapted)' : ''}</span></div>`;
             html += `<div class="ml-mon-row"><span>Anomaly</span><span style="color:${r.anomaly ? 'var(--status-danger)' : 'var(--status-ok)'}; font-weight:700">${r.anomaly ? 'YES' : 'No'}</span></div>`;
+            html += `<div class="ml-mon-row"><span>Alert (20 of 30 s)</span><span style="color:${ml._alertActive ? 'var(--status-danger)' : 'var(--status-ok)'}; font-weight:700">${ml._alertActive ? 'YES' : 'No'}</span></div>`;
+            if (Array.isArray(r.excluded) && r.excluded.length) {
+                html += `<div class="ml-mon-row"><span>Excluded</span><span>${r.excluded.join(', ')}</span></div>`;
+            }
             html += `<div class="ml-mon-row"><span>Latency</span><span>${r.latencyMs?.toFixed(1) ?? '?'} ms</span></div>`;
         }
         html += '</div>';
@@ -443,12 +447,14 @@ class TabBar {
             // Sort by error descending
             const sorted = [...r.featureErrors].sort((a, b) => (b.error || 0) - (a.error || 0));
             const maxErr = sorted[0]?.error || 1;
+            const excluded = new Set(Array.isArray(r.excluded) ? r.excluded : []);
             for (const fe of sorted) {
                 const pct = Math.min(100, (fe.error / maxErr) * 100);
-                const color = fe.error > r.threshold * 0.5 ? 'var(--status-danger)' :
+                const color = excluded.has(fe.name) ? 'var(--text-muted)' :
+                    fe.error > r.threshold * 0.5 ? 'var(--status-danger)' :
                     fe.error > r.threshold * 0.1 ? 'var(--status-caution)' : 'var(--status-ok)';
                 html += `<div class="ml-mon-row">
-                    <span>${fe.name}</span>
+                    <span>${fe.name}${excluded.has(fe.name) ? ' (excluded)' : ''}</span>
                     <span style="display:flex;align-items:center;gap:6px">
                         <span class="ml-mon-bar" style="width:${pct}%;background:${color}"></span>
                         <span>${fe.error?.toFixed(4) ?? '—'}</span>
