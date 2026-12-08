@@ -67,6 +67,75 @@ const _StratuxUdpBus = (() => {
     };
 })();
 
+// DiagLog for Stratux link failures, shared by the four channels. With the
+// Stratux unreachable every reconnect cycle used to log a "WS failure" plus a
+// "WS closed code=1006" line per channel -- ~1,000 entries an hour at home
+// (12-03), evicting the previous flight's entries. Now an outage logs its first
+// failure/close, each different cause once, a "still down" summary every
+// SUMMARY_MS and one "restored" summary; the counts and causes are in `d`.
+// Deliberate closes (code 1000 client_close) are logged as before and are not
+// part of an outage. Logging only: reconnects and stratux:link-error are not
+// affected.
+const _StratuxLinkLog = (() => {
+    const SUMMARY_MS = 600000;   // 10 min
+    let outage = null;           // { since, lastSummary, failures, closes, causes: Map key → {text, count} }
+
+    function _log(msg, d) {
+        if (typeof DiagLog === 'undefined') return;
+        if (d === undefined) DiagLog.log('stratux', msg);
+        else DiagLog.log('stratux', msg, d);
+    }
+
+    function _summary() {
+        return {
+            since: new Date(outage.since).toISOString(),
+            failures: { ...outage.failures },
+            closes: { ...outage.closes },
+            causes: [...outage.causes.values()].map((c) => ({ text: c.text, count: c.count })),
+        };
+    }
+
+    // Count one failure/close; log `text` if it opens the outage or its cause is new.
+    function _note(kind, channel, key, text) {
+        const now = Date.now();
+        if (!outage) outage = { since: now, lastSummary: now, failures: {}, closes: {}, causes: new Map() };
+        const counts = kind === 'failure' ? outage.failures : outage.closes;
+        counts[channel] = (counts[channel] || 0) + 1;
+        const cause = outage.causes.get(key);
+        if (cause) {
+            cause.count++;
+        } else {
+            outage.causes.set(key, { text, count: 1 });
+            _log(text);
+        }
+        if (now - outage.lastSummary >= SUMMARY_MS) {
+            outage.lastSummary = now;
+            _log(`Stratux link still down ${Math.floor((now - outage.since) / 60000)} min`, _summary());
+        }
+    }
+
+    return {
+        SUMMARY_MS,
+        /** A native socket failure (OkHttp's cause). Causes differing only in numbers (ports, IPs, ms) are the same. */
+        failure(channel, message) {
+            const m = String(message);
+            _note('failure', channel, 'failure:' + m.replace(/\d+/g, '#'), `${channel} WS failure: ${m}`);
+        },
+        /** A socket closed; `text` is the caller's close line, logged verbatim when it is logged. */
+        closed(channel, code, reason, text) {
+            if (code === 1000 && reason === 'client_close') { _log(text); return; }
+            _note('close', channel, `close:${code}:${reason}`, text);
+        },
+        /** The link is up again (traffic WS open, or Stratux data flowing). */
+        up(source) {
+            if (!outage) return;
+            const s = Math.round((Date.now() - outage.since) / 1000);
+            _log(`Stratux link restored after ${s} s (${source})`, _summary());
+            outage = null;
+        },
+    };
+})();
+
 // _createStratuxWs returns an object that mimics the surface of the browser
 // WebSocket API used by this client (readyState, onopen, onmessage, onclose,
 // onerror, close()), backed by the native plugin when available.
@@ -106,7 +175,7 @@ function _createStratuxWsRaw(channel, url) {
         onerror:   (ev) => {
             // The close that follows carries only a catch-all reason; this is the
             // real OkHttp cause (ping timeout vs. network change vs. reset).
-            if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `${channel} WS failure: ${ev.message}`);
+            _StratuxLinkLog.failure(channel, ev.message);
             // PositionHealthMonitor shows the latest one in the GPS detail panel.
             if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
                 window.dispatchEvent(new CustomEvent('stratux:link-error', { detail: { channel, message: ev.message } }));
@@ -383,6 +452,7 @@ class StratuxClient extends EventTarget {
         this._trafficWs.onopen = () => {
             this._reconnectDelay = 2000;
             this._setConnected(true);
+            _StratuxLinkLog.up('Traffic WS');
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', 'Traffic WS connected');
         };
 
@@ -398,7 +468,7 @@ class StratuxClient extends EventTarget {
         // onclose from the just-replaced socket to fire after a new one is live.
         const trafficWsRef = this._trafficWs;
         this._trafficWs.onclose = (e) => {
-            if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `Traffic WS closed, reconnecting traffic only… code=${e?.code} reason=${e?.reason || ''}`);
+            _StratuxLinkLog.closed('traffic', e?.code, e?.reason || '', `Traffic WS closed, reconnecting traffic only… code=${e?.code} reason=${e?.reason || ''}`);
             if (!this._disconnected && this._trafficWs === trafficWsRef) {
                 this._scheduleTrafficReconnect(trafficWsRef);
             }
@@ -476,7 +546,7 @@ class StratuxClient extends EventTarget {
         // handler) has already reset the flag and stood up a brand-new socket.
         const situationWsRef = this._situationWs;
         this._situationWs.onclose = (e) => {
-            if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `Situation WS closed code=${e?.code} reason=${e?.reason || ''}`);
+            _StratuxLinkLog.closed('situation', e?.code, e?.reason || '', `Situation WS closed code=${e?.code} reason=${e?.reason || ''}`);
             // Always reconnect (with backoff) while the client is running — not only
             // when the traffic WS happens to be OPEN at this instant, which used to
             // strand the situation channel closed with nothing to bring it back.
@@ -645,7 +715,7 @@ class StratuxClient extends EventTarget {
         // reconnect. The identity check closes that regardless of udpMode.
         const weatherWsRef = this._weatherWs;
         this._weatherWs.onclose = (e) => {
-            if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `Weather WS closed code=${e?.code} reason=${e?.reason || ''}`);
+            _StratuxLinkLog.closed('weather', e?.code, e?.reason || '', `Weather WS closed code=${e?.code} reason=${e?.reason || ''}`);
             // Reconnect (with backoff) while the client is running. The gate must
             // wrap the setTimeout() call itself, not just the code inside it — a
             // stale onclose from a socket disconnect() already closed can still fire
@@ -706,7 +776,7 @@ class StratuxClient extends EventTarget {
         // _connectSituation() and _connectWeather() above.
         const jsonioWsRef = this._jsonioWs;
         this._jsonioWs.onclose = (e) => {
-            if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `Jsonio WS closed code=${e?.code} reason=${e?.reason || ''}`);
+            _StratuxLinkLog.closed('jsonio', e?.code, e?.reason || '', `Jsonio WS closed code=${e?.code} reason=${e?.reason || ''}`);
             // See the matching comment in _weatherWs.onclose above.
             if (!this._disconnected && this._jsonioWs === jsonioWsRef) {
                 this._jsonioReconnectTimer = setTimeout(() => {
@@ -766,6 +836,7 @@ class StratuxClient extends EventTarget {
     _noteData(source) {
         this._lastDataAt = Date.now();
         if (!this._connected) {
+            _StratuxLinkLog.up(source);
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `${source}: data flowing — connected`);
             this._setConnected(true);
         }
