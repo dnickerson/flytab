@@ -4,8 +4,9 @@
 // logged a "<channel> WS failure" plus a "WS closed code=1006" line for each of
 // the four channels -- 991 of the 1,000 DiagLog entries -- and the previous
 // flight's entries were evicted. _StratuxLinkLog logs the first failure/close of
-// an outage, each new cause once, a "still down" summary every 10 min and one
-// "restored" summary with counts. stratux:link-error still fires every time.
+// // each channel's outage, each new cause on that channel once, a "still down"
+// summary (10, 20, 40, then every 60 min) and a "restored" line when that
+// channel's own data arrives. stratux:link-error still fires every time.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 
@@ -50,31 +51,36 @@ afterEach(() => {
 });
 
 describe('_StratuxLinkLog', () => {
-    it('first failure of an outage is logged verbatim', () => {
+    it('first failure of a channel outage is logged verbatim', () => {
         const { _StratuxLinkLog: L } = load();
         L.failure('traffic', FAIL_MSG);
         expect(calls()).toEqual([['stratux', 'traffic WS failure: Failed to connect to /192.168.10.1:80']]);
     });
 
-    it('repeats on any channel are counted, not logged', () => {
+    it('each channel logs its first failure and close once; repeats are counted, not logged', () => {
         const { _StratuxLinkLog: L } = load();
         for (let i = 0; i < 50; i++) cycle(L);
-        // The first failure (traffic) and the first 1006 close (traffic's line);
-        // every other failure/close has a cause already seen.
-        expect(msgs()).toEqual([
-            'traffic WS failure: Failed to connect to /192.168.10.1:80',
-            closeText('traffic'),
-        ]);
+        expect(msgs()).toEqual(CHANNELS.flatMap((ch) => [`${ch} WS failure: ${FAIL_MSG}`, closeText(ch)]));
     });
 
-    it('a failure differing only in numbers is a repeat, not a new cause', () => {
+    it('a failure differing only in numbers is a repeat on the same channel', () => {
         const { _StratuxLinkLog: L } = load();
         L.failure('traffic', 'failed to connect to /192.168.10.1 (port 80) from /192.168.1.23 (port 41234) after 10000ms');
-        L.failure('weather', 'failed to connect to /192.168.10.1 (port 80) from /192.168.1.23 (port 52011) after 10000ms');
+        L.failure('traffic', 'failed to connect to /192.168.10.1 (port 80) from /192.168.1.23 (port 52011) after 10000ms');
         expect(calls()).toHaveLength(1);
     });
 
-    it('a new cause is logged once', () => {
+    it('the same cause on another channel is logged for that channel (review finding 3)', () => {
+        const { _StratuxLinkLog: L } = load();
+        L.failure('weather', 'Expected HTTP 101 response but was 404');
+        L.failure('jsonio', 'Expected HTTP 101 response but was 404');
+        expect(msgs()).toEqual([
+            'weather WS failure: Expected HTTP 101 response but was 404',
+            'jsonio WS failure: Expected HTTP 101 response but was 404',
+        ]);
+    });
+
+    it('a new cause on a channel is logged once', () => {
         const { _StratuxLinkLog: L } = load();
         for (let i = 0; i < 5; i++) cycle(L);
         DiagLog.log.mockClear();
@@ -83,7 +89,7 @@ describe('_StratuxLinkLog', () => {
         expect(calls()).toEqual([['stratux', 'weather WS failure: Network is unreachable']]);
     });
 
-    it('still-down summary every 10 min carries counts', () => {
+    it('still-down summary at 10 min carries per-channel counts and causes', () => {
         const { _StratuxLinkLog: L } = load();
         for (let i = 0; i < 3; i++) cycle(L);          // t = 0: 3 failures + 3 closes per channel
         vi.advanceTimersByTime(600000);
@@ -91,86 +97,111 @@ describe('_StratuxLinkLog', () => {
         const sums = calls().filter((c) => /still down/.test(c[1]));
         expect(sums).toHaveLength(1);
         expect(sums[0][0]).toBe('stratux');
-        expect(sums[0][1]).toBe('Stratux link still down 10 min');
+        expect(sums[0][1]).toBe('Stratux link still down 10 min: traffic, situation, weather, jsonio');
         const d = sums[0][2];
-        expect(d.since).toBe('2026-12-03T20:00:00.000Z');
-        // At the traffic failure that triggered it: traffic 3 + this one = 4
-        // failures, 3 closes; the other channels 3 and 3.
-        expect(d.failures).toEqual({ traffic: 4, situation: 3, weather: 3, jsonio: 3 });
-        expect(d.closes).toEqual({ traffic: 3, situation: 3, weather: 3, jsonio: 3 });
-        // 3*4 + 1 failures, 3*4 closes.
-        expect(d.causes).toEqual([
-            { text: 'traffic WS failure: Failed to connect to /192.168.10.1:80', count: 13 },
-            { text: closeText('traffic'), count: 12 },
-        ]);
-
-        vi.advanceTimersByTime(599000);
-        cycle(L);                                      // 19 min 59 s since the start: 9 min 59 s since the last summary
-        expect(calls().filter((c) => /still down/.test(c[1]))).toHaveLength(1);
-        vi.advanceTimersByTime(1000);
-        cycle(L);                                      // 20 min
-        const sums2 = calls().filter((c) => /still down/.test(c[1]));
-        expect(sums2).toHaveLength(2);
-        expect(sums2[1][1]).toBe('Stratux link still down 20 min');
-        // 3 + 1 + 1 earlier cycles + this traffic failure.
-        expect(sums2[1][2].failures.traffic).toBe(6);
+        // At the traffic failure that triggered it: traffic 4 failures, the rest 3.
+        expect(d.traffic).toEqual({
+            since: '2026-12-03T20:00:00.000Z', failures: 4, closes: 3,
+            causes: [{ text: `traffic WS failure: ${FAIL_MSG}`, count: 4 }, { text: closeText('traffic'), count: 3 }],
+        });
+        expect(d.jsonio).toEqual({
+            since: '2026-12-03T20:00:00.000Z', failures: 3, closes: 3,
+            causes: [{ text: `jsonio WS failure: ${FAIL_MSG}`, count: 3 }, { text: closeText('jsonio'), count: 3 }],
+        });
     });
 
-    it('restore logs one summary with exact counts', () => {
+    it('summaries back off: 10, 20 (30 total), 40 (70 total), then every 60 min (review finding 5)', () => {
         const { _StratuxLinkLog: L } = load();
-        for (let i = 0; i < 50; i++) { cycle(L); vi.advanceTimersByTime(1000); }   // 50 s, no 10-min summary
+        cycle(L);
+        const at = [];
+        for (let m = 1; m <= 200; m++) {                // one cycle a minute for 200 min
+            vi.advanceTimersByTime(60000);
+            const before = calls().length;
+            cycle(L);
+            if (calls().slice(before).some((c) => /still down/.test(c[1]))) at.push(m);
+        }
+        // 10, 10+20, 30+40, then +60 each.
+        expect(at).toEqual([10, 30, 70, 130, 190]);
+        expect(calls().filter((c) => /still down/.test(c[1])).at(-1)[1]).toMatch(/^Stratux link still down 190 min: /);
+    });
+
+    it("a channel's own data ends only that channel's outage, with its counts", () => {
+        const { _StratuxLinkLog: L } = load();
+        for (let i = 0; i < 50; i++) { cycle(L); vi.advanceTimersByTime(1000); }   // 50 s
         DiagLog.log.mockClear();
-        L.up('Traffic WS');
+        L.up('traffic');
+        expect(calls()).toEqual([['stratux', 'traffic WS restored after 50 s', {
+            since: '2026-12-03T20:00:00.000Z', failures: 50, closes: 50,
+            causes: [{ text: `traffic WS failure: ${FAIL_MSG}`, count: 50 }, { text: closeText('traffic'), count: 50 }],
+        }]]);
+        L.up('traffic');                               // already up: nothing more
         expect(calls()).toHaveLength(1);
-        const [cat, msg, d] = calls()[0];
-        expect(cat).toBe('stratux');
-        expect(msg).toMatch(/^Stratux link restored after \d+ s \(Traffic WS\)$/);
-        expect(msg).toBe('Stratux link restored after 50 s (Traffic WS)');
-        expect(d.since).toBe('2026-12-03T20:00:00.000Z');
-        expect(d.failures).toEqual({ traffic: 50, situation: 50, weather: 50, jsonio: 50 });
-        expect(d.closes).toEqual({ traffic: 50, situation: 50, weather: 50, jsonio: 50 });
-        expect(d.causes).toEqual([
-            { text: 'traffic WS failure: Failed to connect to /192.168.10.1:80', count: 200 },
-            { text: closeText('traffic'), count: 200 },
+        // weather is still down: its repeats stay quiet
+        L.failure('weather', FAIL_MSG);
+        expect(calls()).toHaveLength(1);
+    });
+
+    it('a channel that keeps failing while another channel has data stays one quiet outage (review finding 1)', () => {
+        const { _StratuxLinkLog: L } = load();
+        for (let s = 0; s < 3600; s++) {               // 1 h: situation data every second, weather fails every 30 s
+            L.up('situation');
+            if (s % 30 === 0) { L.failure('weather', FAIL_MSG); L.closed('weather', 1006, REASON, closeText('weather')); }
+            vi.advanceTimersByTime(1000);
+        }
+        // first failure + first close, then summaries at 10, 30 min only (next would be 70)
+        expect(msgs()).toEqual([
+            `weather WS failure: ${FAIL_MSG}`, closeText('weather'),
+            'Stratux link still down 10 min: weather', 'Stratux link still down 30 min: weather',
         ]);
-        L.up('situation WS');                          // already closed: nothing more
+    });
+
+    it('reset() (a new connect) logs what was open and starts fresh (review finding 2)', () => {
+        const { _StratuxLinkLog: L } = load();
+        cycle(L);
+        DiagLog.log.mockClear();
+        L.reset();
         expect(calls()).toHaveLength(1);
+        expect(calls()[0][1]).toBe('Stratux link outage tracking restarted (reconnect): traffic, situation, weather, jsonio');
+        expect(calls()[0][2].traffic.failures).toBe(1);
+        DiagLog.log.mockClear();
+        L.failure('traffic', 'Failed to connect to /10.0.0.5:80');   // the new IP's failure is logged
+        expect(msgs()).toEqual(['traffic WS failure: Failed to connect to /10.0.0.5:80']);
+    });
+
+    it('reset() with nothing down logs nothing', () => {
+        const { _StratuxLinkLog: L } = load();
+        L.reset();
+        expect(calls()).toHaveLength(0);
     });
 
     it('client_close is logged as before and opens no outage', () => {
         const { _StratuxLinkLog: L } = load();
         L.closed('situation', 1000, 'client_close', 'Situation WS closed code=1000 reason=client_close');
         expect(msgs()).toEqual(['Situation WS closed code=1000 reason=client_close']);
-        L.failure('traffic', FAIL_MSG);
+        L.failure('situation', FAIL_MSG);
+        L.closed('situation', 1000, 'client_close', 'Situation WS closed code=1000 reason=client_close');
         expect(msgs()).toEqual([
             'Situation WS closed code=1000 reason=client_close',
-            'traffic WS failure: Failed to connect to /192.168.10.1:80',
+            `situation WS failure: ${FAIL_MSG}`,
+            'Situation WS closed code=1000 reason=client_close',
         ]);
-        // ...and a client_close during an outage is still logged.
-        L.closed('situation', 1000, 'client_close', 'Situation WS closed code=1000 reason=client_close');
-        expect(calls()).toHaveLength(3);
     });
 
-    it('a second outage after a restore logs its first failure again', () => {
+    it('a second outage after a restore logs its first failure again, counts from zero', () => {
         const { _StratuxLinkLog: L } = load();
-        cycle(L);
-        cycle(L);
-        L.up('Traffic WS');
+        cycle(L); cycle(L);
+        L.up('traffic');
         DiagLog.log.mockClear();
         cycle(L);
-        expect(msgs()).toEqual([
-            'traffic WS failure: Failed to connect to /192.168.10.1:80',
-            closeText('traffic'),
-        ]);
+        expect(msgs()).toEqual([`traffic WS failure: ${FAIL_MSG}`, closeText('traffic')]);
         DiagLog.log.mockClear();
-        L.up('Traffic WS');
-        // Counts start again from zero: one cycle in this outage.
-        expect(calls()[0][2].failures).toEqual({ traffic: 1, situation: 1, weather: 1, jsonio: 1 });
+        L.up('traffic');
+        expect(calls()[0][2].failures).toBe(1);
     });
 
     it('up() with no outage logs nothing', () => {
         const { _StratuxLinkLog: L } = load();
-        L.up('Traffic WS');
+        L.up('traffic');
         expect(calls()).toHaveLength(0);
     });
 });
@@ -215,7 +246,7 @@ describe('_StratuxLinkLog wiring (native StratuxWS bus)', () => {
     });
 });
 
-describe('_StratuxLinkLog: what ends an outage (review fix)', () => {
+describe('_StratuxLinkLog: what ends an outage (wiring)', () => {
     // Native bus as in the wiring test; returns the opened sessions and the listeners.
     function nativeClient() {
         const listeners = {};
@@ -228,44 +259,60 @@ describe('_StratuxLinkLog: what ends an outage (review fix)', () => {
         const { StratuxClient } = load();
         const client = new StratuxClient();
         client.connect();
-        return { client, listeners, opened };
+        const last = (ch) => opened.filter((o) => o.channel === ch).at(-1);
+        return { client, listeners, opened, last };
     }
 
-    it('one channel closing while Stratux data keeps flowing: the next data ends the outage', () => {
-        const { client, listeners, opened } = nativeClient();
-        client._noteData('Situation WS');                 // link healthy, situation data flowing
+    it('jsonio closing while situation data flows: situation data does not end the jsonio outage', () => {
+        const { client, listeners, last } = nativeClient();
+        listeners.message({ channel: 'situation', session: last('situation').session, data: '{}' });
         DiagLog.log.mockClear();
-        const jsonio = opened.find((o) => o.channel === 'jsonio');
-        listeners.close({ channel: 'jsonio', session: jsonio.session, code: 1006, reason: REASON });
-        expect(msgs().filter((m) => m.startsWith('Jsonio WS closed'))).toHaveLength(1);
-
+        listeners.close({ channel: 'jsonio', session: last('jsonio').session, code: 1006, reason: REASON });
         vi.advanceTimersByTime(1000);
-        client._noteData('Situation WS');                 // data still arriving
-        expect(msgs().filter((m) => /^Stratux link restored after 1 s \(Situation WS\)$/.test(m))).toHaveLength(1);
-
-        // The outage is over, so the next jsonio close is logged again, not swallowed.
-        vi.advanceTimersByTime(60000);
-        const jsonio2 = opened.filter((o) => o.channel === 'jsonio').at(-1);
-        listeners.close({ channel: 'jsonio', session: jsonio2.session, code: 1006, reason: REASON });
-        expect(msgs().filter((m) => m.startsWith('Jsonio WS closed'))).toHaveLength(2);
-        expect(msgs().some((m) => m.startsWith('Stratux link still down'))).toBe(false);
+        listeners.message({ channel: 'situation', session: last('situation').session, data: '{}' });
+        client._noteData('GDL 90');
+        expect(msgs().some((m) => /restored/.test(m))).toBe(false);
+        vi.advanceTimersByTime(60000);                 // jsonio reconnects and drops again: same cause, quiet
+        listeners.close({ channel: 'jsonio', session: last('jsonio').session, code: 1006, reason: REASON });
+        expect(msgs().filter((m) => m.startsWith('Jsonio WS closed'))).toHaveLength(1);
         client.disconnect();
     });
 
-    it('a traffic socket that opens but brings no data does not end the outage', () => {
-        const { client, listeners, opened } = nativeClient();
-        const t1 = opened.filter((o) => o.channel === 'traffic')[0];
-        listeners.error({ channel: 'traffic', session: t1.session, message: FAIL_MSG });
-        listeners.close({ channel: 'traffic', session: t1.session, code: 1006, reason: REASON });
-        vi.advanceTimersByTime(2000);                     // traffic reconnect
-        const t2 = opened.filter((o) => o.channel === 'traffic')[1];
-        listeners.open({ channel: 'traffic', session: t2.session });
-        expect(msgs().some((m) => m.startsWith('Stratux link restored'))).toBe(false);
-        // Drops again at once: same cause, still one outage, so not logged again.
-        listeners.error({ channel: 'traffic', session: t2.session, message: FAIL_MSG });
-        listeners.close({ channel: 'traffic', session: t2.session, code: 1006, reason: REASON });
+    it("a jsonio message (even one skipped as a broadcast) ends jsonio's outage", () => {
+        const { client, listeners, last } = nativeClient();
+        listeners.close({ channel: 'jsonio', session: last('jsonio').session, code: 1006, reason: REASON });
+        vi.advanceTimersByTime(60000);
+        listeners.open({ channel: 'jsonio', session: last('jsonio').session });
+        expect(msgs().some((m) => /restored/.test(m))).toBe(false);   // open alone does not count
+        listeners.message({ channel: 'jsonio', session: last('jsonio').session, data: '{"Icao_addr":1}' });
+        expect(msgs().filter((m) => /^jsonio WS restored after \d+ s$/.test(m))).toHaveLength(1);
+        client.disconnect();
+    });
+
+    it('each channel ends its own outage on its own message', () => {
+        const { client, listeners, last } = nativeClient();
+        for (const ch of CHANNELS) {
+            listeners.error({ channel: ch, session: last(ch).session, message: FAIL_MSG });
+            listeners.close({ channel: ch, session: last(ch).session, code: 1006, reason: REASON });
+        }
+        vi.advanceTimersByTime(70000);                 // every channel has reconnected
+        for (const ch of CHANNELS) {
+            listeners.open({ channel: ch, session: last(ch).session });
+            listeners.message({ channel: ch, session: last(ch).session, data: '{}' });
+        }
+        expect(msgs().filter((m) => /WS restored after/.test(m)).map((m) => m.split(' ')[0])).toEqual(CHANNELS);
+        client.disconnect();
+    });
+
+    it('connect() resets the tracking, so a new address\'s failure is logged', () => {
+        const { client, listeners, last } = nativeClient();
+        listeners.error({ channel: 'traffic', session: last('traffic').session, message: FAIL_MSG });
+        client.disconnect();
+        DiagLog.log.mockClear();
+        client.connect();
+        expect(msgs().some((m) => m.startsWith('Stratux link outage tracking restarted (reconnect): traffic'))).toBe(true);
+        listeners.error({ channel: 'traffic', session: last('traffic').session, message: FAIL_MSG });
         expect(msgs().filter((m) => m.includes('traffic WS failure'))).toHaveLength(1);
-        expect(msgs().filter((m) => m.startsWith('Traffic WS closed'))).toHaveLength(1);
         client.disconnect();
     });
 });

@@ -37,17 +37,22 @@ they were needed. Earlier we judged the noise harmless; it isn't.
 
 ### A. Outage summaries in `stratux-client.js`
 
-A small module-level tracker shared by the four channels (`_StratuxLinkLog`):
+A small module-level tracker (`_StratuxLinkLog`), **per channel** (review fix 2026-12-08: a global
+outage ended by any data let one failing channel log a failure, a close and a false "restored" every
+cycle while situation data flowed, and merged causes across channels):
 
-- **Link up → first failure or close**: log it as today (cause intact), and open an outage
-  (`since`, per-channel counts, causes seen).
-- **While the outage is open**: a repeat failure/close is counted, not logged. A cause not yet seen in
-  this outage (compared with port numbers stripped, e.g. "Failed to connect to /192.168.10.1:80" vs
-  "Network is unreachable") is logged once.
-- **Every 10 min while still down**: one entry, "Stratux link still down N min", with `d` holding
-  per-channel failure/close counts and the causes seen.
-- **Recovery** (real Stratux data arriving — situation or GDL 90; a socket merely opening does not count, review fix 2026-12-08): one entry,
-  "Stratux link restored after N s", with the same counts in `d`; the outage closes.
+- **Channel up → its first failure or close**: log it as today (cause intact) and open that channel's
+  outage (`since`, failure/close counts, causes seen).
+- **While a channel's outage is open**: a repeat failure/close on it is counted, not logged. A cause not
+  yet seen *on that channel* (compared with all digits stripped, so local ports and timeouts don't make
+  a new cause) is logged once.
+- **Still down**: one entry for all down channels, "Stratux link still down N min: <channels>", with `d`
+  holding each channel's counts and causes. At 10, 30 and 70 min into the outage, then every 60 min,
+  so a tablet left on at home doesn't fill the 300-entry stratux share.
+- **Recovery**: a message on that channel (a socket merely opening doesn't count, nor does another
+  channel's data or GDL 90) logs "<channel> WS restored after N s" with its counts; that outage closes.
+- **`connect()`** (start, Stratux IP change, home → flight IP fallback) logs any open outages once
+  ("outage tracking restarted") and starts fresh, so the new address's first failure is logged.
 - One-off events already logged once per incident (stuck connecting, situation silent, link down,
   getStatus failing/answering, deliberate client_close) are unchanged.
 

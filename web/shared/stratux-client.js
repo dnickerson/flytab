@@ -67,18 +67,23 @@ const _StratuxUdpBus = (() => {
     };
 })();
 
-// DiagLog for Stratux link failures, shared by the four channels. With the
-// Stratux unreachable every reconnect cycle used to log a "WS failure" plus a
-// "WS closed code=1006" line per channel -- ~1,000 entries an hour at home
-// (12-03), evicting the previous flight's entries. Now an outage logs its first
-// failure/close, each different cause once, a "still down" summary every
-// SUMMARY_MS and one "restored" summary; the counts and causes are in `d`.
-// Deliberate closes (code 1000 client_close) are logged as before and are not
-// part of an outage. Logging only: reconnects and stratux:link-error are not
-// affected.
+// DiagLog for Stratux link failures, per channel. With the Stratux unreachable
+// every reconnect cycle used to log a "WS failure" plus a "WS closed code=1006"
+// line per channel -- ~1,000 entries an hour at home (12-03), evicting the
+// previous flight's entries. Now each channel's outage logs its first
+// failure/close and each new cause on that channel once; one "still down"
+// summary covers every down channel (10, 20, 40, then every 60 min); a channel's
+// outage ends with one "restored" line when that channel's own message arrives
+// (a socket merely opening doesn't count, and another channel's data doesn't
+// either: one channel can keep failing while the others flow). connect() resets
+// the tracking (new address). Counts and causes are in `d`. Deliberate closes
+// (code 1000 client_close) are logged as before. Logging only: reconnects and
+// stratux:link-error are not affected.
 const _StratuxLinkLog = (() => {
-    const SUMMARY_MS = 600000;   // 10 min
-    let outage = null;           // { since, lastSummary, failures, closes, causes: Map key → {text, count} }
+    const SUMMARY_MS = [600000, 1200000, 2400000, 3600000];   // then every 60 min
+    const down = new Map();      // channel → { since, failures, closes, causes: Map key → {text, count} }
+    let lastSummary = 0;
+    let summaryIdx = 0;
 
     function _log(msg, d) {
         if (typeof DiagLog === 'undefined') return;
@@ -86,37 +91,46 @@ const _StratuxLinkLog = (() => {
         else DiagLog.log('stratux', msg, d);
     }
 
-    function _summary() {
+    function _chanSummary(o) {
         return {
-            since: new Date(outage.since).toISOString(),
-            failures: { ...outage.failures },
-            closes: { ...outage.closes },
-            causes: [...outage.causes.values()].map((c) => ({ text: c.text, count: c.count })),
+            since: new Date(o.since).toISOString(),
+            failures: o.failures,
+            closes: o.closes,
+            causes: [...o.causes.values()].map((c) => ({ text: c.text, count: c.count })),
         };
     }
 
-    // Count one failure/close; log `text` if it opens the outage or its cause is new.
+    function _allSummary() {
+        const d = {};
+        for (const [ch, o] of down) d[ch] = _chanSummary(o);
+        return d;
+    }
+
+    // Count one failure/close on `channel`; log `text` if it opens the channel's outage or its cause is new there.
     function _note(kind, channel, key, text) {
         const now = Date.now();
-        if (!outage) outage = { since: now, lastSummary: now, failures: {}, closes: {}, causes: new Map() };
-        const counts = kind === 'failure' ? outage.failures : outage.closes;
-        counts[channel] = (counts[channel] || 0) + 1;
-        const cause = outage.causes.get(key);
+        if (down.size === 0) { lastSummary = now; summaryIdx = 0; }
+        let o = down.get(channel);
+        if (!o) { o = { since: now, failures: 0, closes: 0, causes: new Map() }; down.set(channel, o); }
+        if (kind === 'failure') o.failures++; else o.closes++;
+        const cause = o.causes.get(key);
         if (cause) {
             cause.count++;
         } else {
-            outage.causes.set(key, { text, count: 1 });
+            o.causes.set(key, { text, count: 1 });
             _log(text);
         }
-        if (now - outage.lastSummary >= SUMMARY_MS) {
-            outage.lastSummary = now;
-            _log(`Stratux link still down ${Math.floor((now - outage.since) / 60000)} min`, _summary());
+        const every = SUMMARY_MS[Math.min(summaryIdx, SUMMARY_MS.length - 1)];
+        if (now - lastSummary >= every) {
+            lastSummary = now;
+            summaryIdx++;
+            const first = Math.min(...[...down.values()].map((x) => x.since));
+            _log(`Stratux link still down ${Math.floor((now - first) / 60000)} min: ${[...down.keys()].join(', ')}`, _allSummary());
         }
     }
 
     return {
-        SUMMARY_MS,
-        /** A native socket failure (OkHttp's cause). Causes differing only in numbers (ports, IPs, ms) are the same. */
+        /** A native socket failure (OkHttp's cause). Causes differing only in numbers (ports, ms) are the same. */
         failure(channel, message) {
             const m = String(message);
             _note('failure', channel, 'failure:' + m.replace(/\d+/g, '#'), `${channel} WS failure: ${m}`);
@@ -126,12 +140,18 @@ const _StratuxLinkLog = (() => {
             if (code === 1000 && reason === 'client_close') { _log(text); return; }
             _note('close', channel, `close:${code}:${reason}`, text);
         },
-        /** Stratux data is flowing again (called by StratuxClient._noteData). */
-        up(source) {
-            if (!outage) return;
-            const s = Math.round((Date.now() - outage.since) / 1000);
-            _log(`Stratux link restored after ${s} s (${source})`, _summary());
-            outage = null;
+        /** A message arrived on `channel`: its outage, if any, is over. */
+        up(channel) {
+            const o = down.get(channel);
+            if (!o) return;
+            down.delete(channel);
+            _log(`${channel} WS restored after ${Math.round((Date.now() - o.since) / 1000)} s`, _chanSummary(o));
+        },
+        /** StratuxClient.connect(): log what was open and start fresh (the address may have changed). */
+        reset() {
+            if (down.size === 0) return;
+            _log(`Stratux link outage tracking restarted (reconnect): ${[...down.keys()].join(', ')}`, _allSummary());
+            down.clear();
         },
     };
 })();
@@ -272,6 +292,7 @@ class StratuxClient extends EventTarget {
         // don't both call _connectTraffic() independently.
         if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
         if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `Connecting to Stratux at ${this._wsBase} (sim=${this._simMode}, udp=${this.udpMode})`);
+        _StratuxLinkLog.reset();
 
         // Run UDP (GDL 90) and WS (JSON) in parallel: GDL 90 is the more
         // reliable transport (no connection state, no half-closed problem),
@@ -456,6 +477,7 @@ class StratuxClient extends EventTarget {
         };
 
         this._trafficWs.onmessage = (e) => {
+            _StratuxLinkLog.up('traffic');
             try {
                 const msg = JSON.parse(e.data);
                 this._handleTraffic(msg);
@@ -527,6 +549,7 @@ class StratuxClient extends EventTarget {
         };
 
         this._situationWs.onmessage = (e) => {
+            _StratuxLinkLog.up('situation');
             this._lastSituationMsgAt = Date.now();
             this._noteData('situation WS');
             try {
@@ -698,6 +721,7 @@ class StratuxClient extends EventTarget {
         };
 
         this._weatherWs.onmessage = (e) => {
+            _StratuxLinkLog.up('weather');
             try {
                 const msg = JSON.parse(e.data);
                 this.dispatchEvent(new CustomEvent('stratux:weather', { detail: msg }));
@@ -745,6 +769,7 @@ class StratuxClient extends EventTarget {
         };
 
         this._jsonioWs.onmessage = (e) => {
+            _StratuxLinkLog.up('jsonio');
             // Most of /jsonio is Stratux's traffic/situation/radar broadcasts, which
             // the other channels already deliver; they never contain Product_id
             // (see below). Skip them before parsing: ~100/s with busy traffic (B5).
@@ -834,11 +859,6 @@ class StratuxClient extends EventTarget {
     /** Real Stratux data arrived (situation WS message or GDL 90 ownship/traffic). */
     _noteData(source) {
         this._lastDataAt = Date.now();
-        // Real data ends any open outage, whatever _connected says: one channel can
-        // drop while situation data keeps flowing, and an outage left open would
-        // swallow later failures. A socket merely opening doesn't count -- one that
-        // opens and drops again at once would log a restore every cycle.
-        _StratuxLinkLog.up(source);
         if (!this._connected) {
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `${source}: data flowing — connected`);
             this._setConnected(true);
