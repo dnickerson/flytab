@@ -534,16 +534,21 @@ class ConfigEditor {
 
     /** Save the Engine ML card; logs a change to DiagLog. */
     static _saveEngineMl(body) {
-        const el = body?.querySelector?.('#ce-ml-exclude-oil-press');
-        if (!el || typeof Settings === 'undefined') return;
-        if (Settings.mlExcludeOilPressure === el.checked) return;
-        Settings.mlExcludeOilPressure = el.checked;
-        if (typeof DiagLog !== 'undefined') {
-            DiagLog.log('ml', el.checked ? 'Oil Pressure left out of the ML score' : 'Oil Pressure back in the ML score');
+        // Never throws: _save applies a Stratux IP change after this call.
+        try {
+            const el = body?.querySelector?.('#ce-ml-exclude-oil-press');
+            if (!el || typeof Settings === 'undefined') return;
+            if (Settings.mlExcludeOilPressure === el.checked) return;
+            Settings.mlExcludeOilPressure = el.checked;
+            if (typeof DiagLog !== 'undefined') {
+                DiagLog.log('ml', el.checked ? 'Oil Pressure left out of the ML score' : 'Oil Pressure back in the ML score');
+            }
+            // The adapted thresholds were learned on the other score (with / without oil
+            // pressure); start again from the trained ones.
+            if (typeof window !== 'undefined') window.engineML?.resetThresholds?.();
+        } catch (e) {
+            console.error('[ConfigEditor] Engine ML setting not saved:', e);
         }
-        // The adapted thresholds were learned on the other score (with / without oil
-        // pressure); start again from the trained ones.
-        if (typeof window !== 'undefined') window.engineML?.resetThresholds?.();
     }
 
     /** An IPv4 address or host name, with an optional :port -- nothing else. */

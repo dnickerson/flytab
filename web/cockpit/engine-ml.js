@@ -578,8 +578,9 @@ class EngineMLBridge {
      * Count this result toward the alert: one vote per wall-clock second (the newest
      * scored sample of that second), kept for ALERT_WINDOW_SEC seconds. The alert is on
      * while the anomalous seconds are at least 2/3 of the scored seconds, at least
-     * ALERT_MIN_VOTES of them, and the oldest is at least ALERT_MIN_SEC - 1 s old. At a
-     * steady 1 Hz that is exactly 20 of the last 30; it also works on the Pi's 2 s HTTP
+     * ALERT_MIN_VOTES of them, and the oldest is at least ALERT_MIN_SEC - 1 s old. Once 30 s
+     * have been scored at a steady 1 Hz that is exactly 20 of the last 30 (in the first 30 s
+     * of scores, or after a data hole, 2/3 of what was scored, e.g. 14 of 20); it also works on the Pi's 2 s HTTP
      * fallback feed (15 scored seconds in 30), where "20 of 30" never could. Results without a score
      * (window filling, busy, timeout, error) add no vote. Returns
      * { active, started, featureChanged }.

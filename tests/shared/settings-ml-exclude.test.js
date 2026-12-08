@@ -83,3 +83,16 @@ describe('ConfigEditor: changing the exclusion resets the adapted thresholds', (
         delete window.engineML;
     });
 });
+
+describe('ConfigEditor._saveEngineMl never throws (a Stratux IP change is applied after it)', () => {
+    it('a failing settings write is caught', () => {
+        const el = document.createElement('div');
+        el.innerHTML = ConfigEditor._engineMlCard();
+        el.querySelector('#ce-ml-exclude-oil-press').checked = true;
+        globalThis.Settings = { get mlExcludeOilPressure() { return false; }, set mlExcludeOilPressure(v) { throw new Error('QuotaExceededError'); } };
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+        expect(() => ConfigEditor._saveEngineMl(el)).not.toThrow();
+        expect(err).toHaveBeenCalledTimes(1);
+        err.mockRestore();
+    });
+});

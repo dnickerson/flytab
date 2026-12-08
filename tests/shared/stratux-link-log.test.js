@@ -395,3 +395,70 @@ describe('the Stratux connection does not depend on the logging (rock solid)', (
         client.disconnect();
     });
 });
+
+describe('a channel that opens and stays open with no data (review finding: silent channels)', () => {
+    // /traffic sends nothing without targets, /weather nothing without a FIS-B uplink: a
+    // socket open for STABLE_MS counts as up, so a later drop is a new, logged outage.
+    it('open 2 min, then the same drop: logged again with the earlier outage closed', () => {
+        const { _StratuxLinkLog: L } = load();
+        L.failure('traffic', FAIL_MSG);
+        L.closed('traffic', 1006, REASON, closeText('traffic'));
+        vi.advanceTimersByTime(30000);
+        L.opened('traffic');
+        vi.advanceTimersByTime(120000);                // open and silent for 2 min
+        DiagLog.log.mockClear();
+        L.failure('traffic', FAIL_MSG);
+        expect(msgs()).toEqual([
+            'traffic WS restored after 30 s (open 120 s, no data)',
+            `traffic WS failure: ${FAIL_MSG}`,
+        ]);
+        expect(calls()[0][2]).toEqual({
+            since: '2026-12-03T20:00:00.000Z', failures: 1, closes: 1,
+            causes: [{ text: `traffic WS failure: ${FAIL_MSG}`, count: 1 }, { text: closeText('traffic'), count: 1 }],
+        });
+    });
+
+    it('open less than 2 min before the drop: still the same outage, not logged', () => {
+        const { _StratuxLinkLog: L } = load();
+        L.failure('traffic', FAIL_MSG);
+        L.opened('traffic');
+        vi.advanceTimersByTime(119000);
+        DiagLog.log.mockClear();
+        L.failure('traffic', FAIL_MSG);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it('the open time is per socket: a close clears it', () => {
+        const { _StratuxLinkLog: L } = load();
+        L.failure('weather', FAIL_MSG);
+        L.opened('weather');
+        L.closed('weather', 1006, REASON, closeText('weather'));   // dropped at once
+        vi.advanceTimersByTime(300000);                             // 5 min with no new open
+        DiagLog.log.mockClear();
+        L.failure('weather', FAIL_MSG);
+        expect(msgs().filter((m) => /restored|WS failure/.test(m))).toEqual([]);
+    });
+
+    it('opened() with no outage logs nothing; wiring: onopen reports it', () => {
+        const listeners = {};
+        const opened = [];
+        global.Capacitor = { Plugins: { StratuxWS: {
+            addListener: (type, fn) => { listeners[type] = fn; },
+            open: (args) => opened.push({ channel: args.channel, session: args.session }),
+            close: vi.fn(),
+        } } };
+        const { StratuxClient } = load();
+        const client = new StratuxClient();
+        client.connect();
+        const w0 = opened.filter((o) => o.channel === 'weather').at(-1);
+        listeners.close({ channel: 'weather', session: w0.session, code: 1006, reason: REASON });
+        vi.advanceTimersByTime(70000);
+        const w1 = opened.filter((o) => o.channel === 'weather').at(-1);
+        listeners.open({ channel: 'weather', session: w1.session });
+        vi.advanceTimersByTime(120000);
+        DiagLog.log.mockClear();
+        listeners.close({ channel: 'weather', session: w1.session, code: 1006, reason: REASON });
+        expect(msgs()).toEqual(['weather WS restored after 70 s (open 120 s, no data)', closeText('weather')]);
+        client.disconnect();
+    });
+});

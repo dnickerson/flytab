@@ -51,6 +51,11 @@ cycle while situation data flowed, and merged causes across channels):
   so a tablet left on at home doesn't fill the 300-entry stratux share.
 - **Recovery**: a message on that channel (a socket merely opening doesn't count, nor does another
   channel's data or GDL 90) logs "<channel> WS restored after N s" with its counts; that outage closes.
+- **Silent channels**: `/traffic` sends nothing without targets and `/weather` nothing without a FIS-B
+  uplink, so a socket that has stayed open 2 min also ends its channel's outage ("restored after N s
+  (open M s, no data)", logged when that socket drops), and the drop starts a new, logged outage.
+- **Never throws**: every entry point catches its own errors; the calls sit before reconnect
+  scheduling, link-error and message handling.
 - **`connect()`** (start, Stratux IP change, home → flight IP fallback) logs any open outages once
   ("outage tracking restarted") and starts fresh, so the new address's first failure is logged.
 - One-off events already logged once per incident (stuck connecting, situation silent, link down,

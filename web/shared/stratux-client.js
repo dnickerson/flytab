@@ -83,7 +83,9 @@ const _StratuxUdpBus = (() => {
 // message handling, and the connection must never depend on the logging.
 const _StratuxLinkLog = (() => {
     const SUMMARY_MS = [600000, 1200000, 2400000, 3600000];   // then every 60 min
+    const STABLE_MS = 120000;    // a socket open this long counts as up even with no data (silent /traffic, /weather)
     const down = new Map();      // channel → { since, failures, closes, causes: Map key → {text, count} }
+    const openAt = new Map();    // channel → when its current socket opened
     let lastSummary = 0;
     let summaryIdx = 0;
 
@@ -111,6 +113,15 @@ const _StratuxLinkLog = (() => {
     // Count one failure/close on `channel`; log `text` if it opens the channel's outage or its cause is new there.
     function _note(kind, channel, key, text) {
         const now = Date.now();
+        // This socket was open long enough to count as up: its old outage is over and
+        // this drop starts a new one (logged).
+        const at = openAt.get(channel);
+        openAt.delete(channel);
+        const prev = down.get(channel);
+        if (prev && at !== undefined && now - at >= STABLE_MS) {
+            down.delete(channel);
+            _log(`${channel} WS restored after ${Math.round((at - prev.since) / 1000)} s (open ${Math.round((now - at) / 1000)} s, no data)`, _chanSummary(prev));
+        }
         if (down.size === 0) { lastSummary = now; summaryIdx = 0; }
         let o = down.get(channel);
         if (!o) { o = { since: now, failures: 0, closes: 0, causes: new Map() }; down.set(channel, o); }
@@ -151,6 +162,10 @@ const _StratuxLinkLog = (() => {
                 _note('close', channel, `close:${code}:${reason}`, text);
             });
         },
+        /** `channel`'s socket opened (not yet proof it's up: see STABLE_MS and up()). */
+        opened(channel) {
+            _guard(() => { openAt.set(channel, Date.now()); });
+        },
         /** A message arrived on `channel`: its outage, if any, is over. */
         up(channel) {
             if (down.size === 0) return;          // the 10 Hz common case: one check, nothing else
@@ -167,6 +182,7 @@ const _StratuxLinkLog = (() => {
                 if (down.size === 0) return;
                 const d = _allSummary();
                 down.clear();                     // cleared even if the log call below fails
+                openAt.clear();
                 _log(`Stratux link outage tracking restarted (reconnect): ${Object.keys(d).join(', ')}`, d);
             });
         },
@@ -491,6 +507,7 @@ class StratuxClient extends EventTarget {
             this._reconnectDelay = 2000;
             this._setConnected(true);
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', 'Traffic WS connected');
+            _StratuxLinkLog.opened('traffic');
         };
 
         this._trafficWs.onmessage = (e) => {
@@ -563,6 +580,7 @@ class StratuxClient extends EventTarget {
         this._situationWs.onopen = () => {
             this._lastSituationMsgAt = Date.now();
             this._channelDelay.situation = StratuxClient.CHANNEL_BASE_DELAY_MS.situation;
+            _StratuxLinkLog.opened('situation');
         };
 
         this._situationWs.onmessage = (e) => {
@@ -735,6 +753,7 @@ class StratuxClient extends EventTarget {
 
         this._weatherWs.onopen = () => {
             this._channelDelay.weather = StratuxClient.CHANNEL_BASE_DELAY_MS.weather;
+            _StratuxLinkLog.opened('weather');
         };
 
         this._weatherWs.onmessage = (e) => {
@@ -783,6 +802,7 @@ class StratuxClient extends EventTarget {
 
         this._jsonioWs.onopen = () => {
             this._channelDelay.jsonio = StratuxClient.CHANNEL_BASE_DELAY_MS.jsonio;
+            _StratuxLinkLog.opened('jsonio');
         };
 
         this._jsonioWs.onmessage = (e) => {
