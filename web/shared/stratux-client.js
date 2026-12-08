@@ -126,7 +126,7 @@ const _StratuxLinkLog = (() => {
             if (code === 1000 && reason === 'client_close') { _log(text); return; }
             _note('close', channel, `close:${code}:${reason}`, text);
         },
-        /** The link is up again (traffic WS open, or Stratux data flowing). */
+        /** Stratux data is flowing again (called by StratuxClient._noteData). */
         up(source) {
             if (!outage) return;
             const s = Math.round((Date.now() - outage.since) / 1000);
@@ -452,7 +452,6 @@ class StratuxClient extends EventTarget {
         this._trafficWs.onopen = () => {
             this._reconnectDelay = 2000;
             this._setConnected(true);
-            _StratuxLinkLog.up('Traffic WS');
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', 'Traffic WS connected');
         };
 
@@ -835,8 +834,12 @@ class StratuxClient extends EventTarget {
     /** Real Stratux data arrived (situation WS message or GDL 90 ownship/traffic). */
     _noteData(source) {
         this._lastDataAt = Date.now();
+        // Real data ends any open outage, whatever _connected says: one channel can
+        // drop while situation data keeps flowing, and an outage left open would
+        // swallow later failures. A socket merely opening doesn't count -- one that
+        // opens and drops again at once would log a restore every cycle.
+        _StratuxLinkLog.up(source);
         if (!this._connected) {
-            _StratuxLinkLog.up(source);
             if (typeof DiagLog !== 'undefined') DiagLog.log('stratux', `${source}: data flowing — connected`);
             this._setConnected(true);
         }

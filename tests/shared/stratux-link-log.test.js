@@ -214,3 +214,58 @@ describe('_StratuxLinkLog wiring (native StratuxWS bus)', () => {
         client.disconnect();
     });
 });
+
+describe('_StratuxLinkLog: what ends an outage (review fix)', () => {
+    // Native bus as in the wiring test; returns the opened sessions and the listeners.
+    function nativeClient() {
+        const listeners = {};
+        const opened = [];
+        global.Capacitor = { Plugins: { StratuxWS: {
+            addListener: (type, fn) => { listeners[type] = fn; },
+            open: (args) => opened.push({ channel: args.channel, session: args.session }),
+            close: vi.fn(),
+        } } };
+        const { StratuxClient } = load();
+        const client = new StratuxClient();
+        client.connect();
+        return { client, listeners, opened };
+    }
+
+    it('one channel closing while Stratux data keeps flowing: the next data ends the outage', () => {
+        const { client, listeners, opened } = nativeClient();
+        client._noteData('Situation WS');                 // link healthy, situation data flowing
+        DiagLog.log.mockClear();
+        const jsonio = opened.find((o) => o.channel === 'jsonio');
+        listeners.close({ channel: 'jsonio', session: jsonio.session, code: 1006, reason: REASON });
+        expect(msgs().filter((m) => m.startsWith('Jsonio WS closed'))).toHaveLength(1);
+
+        vi.advanceTimersByTime(1000);
+        client._noteData('Situation WS');                 // data still arriving
+        expect(msgs().filter((m) => /^Stratux link restored after 1 s \(Situation WS\)$/.test(m))).toHaveLength(1);
+
+        // The outage is over, so the next jsonio close is logged again, not swallowed.
+        vi.advanceTimersByTime(60000);
+        const jsonio2 = opened.filter((o) => o.channel === 'jsonio').at(-1);
+        listeners.close({ channel: 'jsonio', session: jsonio2.session, code: 1006, reason: REASON });
+        expect(msgs().filter((m) => m.startsWith('Jsonio WS closed'))).toHaveLength(2);
+        expect(msgs().some((m) => m.startsWith('Stratux link still down'))).toBe(false);
+        client.disconnect();
+    });
+
+    it('a traffic socket that opens but brings no data does not end the outage', () => {
+        const { client, listeners, opened } = nativeClient();
+        const t1 = opened.filter((o) => o.channel === 'traffic')[0];
+        listeners.error({ channel: 'traffic', session: t1.session, message: FAIL_MSG });
+        listeners.close({ channel: 'traffic', session: t1.session, code: 1006, reason: REASON });
+        vi.advanceTimersByTime(2000);                     // traffic reconnect
+        const t2 = opened.filter((o) => o.channel === 'traffic')[1];
+        listeners.open({ channel: 'traffic', session: t2.session });
+        expect(msgs().some((m) => m.startsWith('Stratux link restored'))).toBe(false);
+        // Drops again at once: same cause, still one outage, so not logged again.
+        listeners.error({ channel: 'traffic', session: t2.session, message: FAIL_MSG });
+        listeners.close({ channel: 'traffic', session: t2.session, code: 1006, reason: REASON });
+        expect(msgs().filter((m) => m.includes('traffic WS failure'))).toHaveLength(1);
+        expect(msgs().filter((m) => m.startsWith('Traffic WS closed'))).toHaveLength(1);
+        client.disconnect();
+    });
+});

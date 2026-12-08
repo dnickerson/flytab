@@ -46,7 +46,7 @@ A small module-level tracker shared by the four channels (`_StratuxLinkLog`):
   "Network is unreachable") is logged once.
 - **Every 10 min while still down**: one entry, "Stratux link still down N min", with `d` holding
   per-channel failure/close counts and the causes seen.
-- **Recovery** (traffic WS connected, or situation data flowing): one entry,
+- **Recovery** (real Stratux data arriving — situation or GDL 90; a socket merely opening does not count, review fix 2026-12-08): one entry,
   "Stratux link restored after N s", with the same counts in `d`; the outage closes.
 - One-off events already logged once per incident (stuck connecting, situation silent, link down,
   getStatus failing/answering, deliberate client_close) are unchanged.
