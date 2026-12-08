@@ -78,7 +78,9 @@ const _StratuxUdpBus = (() => {
 // either: one channel can keep failing while the others flow). connect() resets
 // the tracking (new address). Counts and causes are in `d`. Deliberate closes
 // (code 1000 client_close) are logged as before. Logging only: reconnects and
-// stratux:link-error are not affected.
+// stratux:link-error are not affected. Every entry point swallows its own errors
+// (_guard): these calls sit in front of reconnect scheduling, link-error and
+// message handling, and the connection must never depend on the logging.
 const _StratuxLinkLog = (() => {
     const SUMMARY_MS = [600000, 1200000, 2400000, 3600000];   // then every 60 min
     const down = new Map();      // channel → { since, failures, closes, causes: Map key → {text, count} }
@@ -129,29 +131,44 @@ const _StratuxLinkLog = (() => {
         }
     }
 
+    /** Run `fn`, never throwing: logging must not break the caller's connection code. */
+    function _guard(fn) {
+        try { fn(); } catch (e) { try { console.error('[StratuxLinkLog]', e); } catch { /* nothing */ } }
+    }
+
     return {
         /** A native socket failure (OkHttp's cause). Causes differing only in numbers (ports, ms) are the same. */
         failure(channel, message) {
-            const m = String(message);
-            _note('failure', channel, 'failure:' + m.replace(/\d+/g, '#'), `${channel} WS failure: ${m}`);
+            _guard(() => {
+                const m = String(message);
+                _note('failure', channel, 'failure:' + m.replace(/\d+/g, '#'), `${channel} WS failure: ${m}`);
+            });
         },
         /** A socket closed; `text` is the caller's close line, logged verbatim when it is logged. */
         closed(channel, code, reason, text) {
-            if (code === 1000 && reason === 'client_close') { _log(text); return; }
-            _note('close', channel, `close:${code}:${reason}`, text);
+            _guard(() => {
+                if (code === 1000 && reason === 'client_close') { _log(text); return; }
+                _note('close', channel, `close:${code}:${reason}`, text);
+            });
         },
         /** A message arrived on `channel`: its outage, if any, is over. */
         up(channel) {
-            const o = down.get(channel);
-            if (!o) return;
-            down.delete(channel);
-            _log(`${channel} WS restored after ${Math.round((Date.now() - o.since) / 1000)} s`, _chanSummary(o));
+            if (down.size === 0) return;          // the 10 Hz common case: one check, nothing else
+            _guard(() => {
+                const o = down.get(channel);
+                if (!o) return;
+                down.delete(channel);
+                _log(`${channel} WS restored after ${Math.round((Date.now() - o.since) / 1000)} s`, _chanSummary(o));
+            });
         },
         /** StratuxClient.connect(): log what was open and start fresh (the address may have changed). */
         reset() {
-            if (down.size === 0) return;
-            _log(`Stratux link outage tracking restarted (reconnect): ${[...down.keys()].join(', ')}`, _allSummary());
-            down.clear();
+            _guard(() => {
+                if (down.size === 0) return;
+                const d = _allSummary();
+                down.clear();                     // cleared even if the log call below fails
+                _log(`Stratux link outage tracking restarted (reconnect): ${Object.keys(d).join(', ')}`, d);
+            });
         },
     };
 })();

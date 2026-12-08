@@ -316,3 +316,82 @@ describe('_StratuxLinkLog: what ends an outage (wiring)', () => {
         client.disconnect();
     });
 });
+
+describe('the Stratux connection does not depend on the logging (rock solid)', () => {
+    // A DiagLog that throws on every call: connecting, reconnecting, link-error and data
+    // handling must all go on as if logging worked.
+    function nativeClient() {
+        const listeners = {};
+        const opened = [];
+        global.Capacitor = { Plugins: { StratuxWS: {
+            addListener: (type, fn) => { listeners[type] = fn; },
+            open: (args) => opened.push({ channel: args.channel, session: args.session }),
+            close: vi.fn(),
+        } } };
+        const { StratuxClient, _StratuxLinkLog } = load();
+        return { StratuxClient, _StratuxLinkLog, listeners, opened };
+    }
+
+    it('_StratuxLinkLog never throws, even when DiagLog does', () => {
+        const { _StratuxLinkLog: L } = nativeClient();
+        global.DiagLog = { log: vi.fn(() => { throw new Error('quota'); }) };
+        expect(() => {
+            L.failure('traffic', FAIL_MSG);
+            L.failure(undefined, undefined);
+            L.closed('situation', 1006, REASON, 'x');
+            L.closed('situation', 1000, 'client_close', 'y');
+            vi.advanceTimersByTime(600000);
+            L.closed('situation', 1006, REASON, 'x');   // summary path
+            L.up('traffic');
+            L.reset();
+        }).not.toThrow();
+    });
+
+    it('with a throwing DiagLog: all channels open, reconnect after close, link-error fires, data marks connected', () => {
+        const { StratuxClient, listeners, opened } = nativeClient();
+        const client = new StratuxClient();
+        // Throw on every line the link log writes. (The client's other DiagLog calls are
+        // unchanged from main, and DiagLog.log itself catches its storage errors.)
+        const LINK = /WS failure|WS closed|restored after|still down|tracking restarted/;
+        const thrown = [];
+        global.DiagLog = { log: vi.fn((cat, msg) => { if (LINK.test(String(msg))) { thrown.push(msg); throw new Error('quota'); } }) };
+        client.connect();
+        for (const ch of CHANNELS) expect(opened.filter((o) => o.channel === ch)).toHaveLength(1);
+
+        const linkErrors = [];
+        const onLE = (e) => linkErrors.push(e.detail.channel);
+        window.addEventListener('stratux:link-error', onLE);
+        for (const ch of CHANNELS) {
+            const o = opened.filter((x) => x.channel === ch).at(-1);
+            listeners.error({ channel: ch, session: o.session, message: FAIL_MSG });
+            listeners.close({ channel: ch, session: o.session, code: 1006, reason: REASON });
+        }
+        expect(linkErrors).toEqual(CHANNELS);
+        vi.advanceTimersByTime(70000);                // every channel's reconnect has run
+        for (const ch of CHANNELS) expect(opened.filter((o) => o.channel === ch).length).toBeGreaterThanOrEqual(2);
+
+        // connect() again (IP change) with an outage open: reset() runs, connect completes
+        client.disconnect();
+        const before = opened.length;
+        client.connect();
+        expect(opened.length - before).toBe(4);
+
+        // the new situation socket drops (outage open), reconnects, and data arrives:
+        // still handled, marks the link connected, and the restore line was attempted
+        const s0 = opened.filter((o) => o.channel === 'situation').at(-1);
+        listeners.close({ channel: 'situation', session: s0.session, code: 1006, reason: REASON });
+        vi.advanceTimersByTime(70000);
+        const s = opened.filter((o) => o.channel === 'situation').at(-1);
+        expect(s.session).not.toBe(s0.session);
+        listeners.open({ channel: 'situation', session: s.session });
+        listeners.message({ channel: 'situation', session: s.session, data: JSON.stringify({ GPSLatitude: 34.7, GPSLongitude: -80.8 }) });
+        expect(client._lastSituationMsgAt).toBe(Date.now());
+        expect(client._connected).toBe(true);
+        // the logger really did throw on the way (failures, closes, restart, restore)
+        expect(thrown.some((m) => /WS failure/.test(m))).toBe(true);
+        expect(thrown.some((m) => /tracking restarted/.test(m))).toBe(true);
+        expect(thrown.some((m) => /situation WS restored/.test(m))).toBe(true);
+        window.removeEventListener('stratux:link-error', onLE);
+        client.disconnect();
+    });
+});
