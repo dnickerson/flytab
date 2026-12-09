@@ -22,22 +22,25 @@ A full-screen page that plots one recorded flight (one CSV from the tablet's fli
   - The range is clamped to the flight; the smallest span is 30 s **(call)**.
 - **Tap a chart**: a vertical line at that time on all charts and a readout of each plotted value at
   that second, with the Zulu time **(call)**. Tap elsewhere to move it; Reset clears it.
-- **Default layout** the first time: one chart, EGT 1–4 on the left, CHT 1–4 on the right
-  (Dana's usual) **(call)**. The pilot can add charts (up to 4) and remove them.
-- **The last layout is remembered** (which charts, which readings on which axis) and used for the next
-  flight opened **(call)**. A reading the newly opened file doesn't have is left out of that chart
-  silently, and comes back when a file has it.
+- **Default layout** the first time **(Dana)**: because of the temperature difference, **CHTs and
+  EGTs are on separate charts**: chart 1 has CHT 1–4 on the left axis, chart 2 has EGT 1–4 on the left
+  axis. **The right axis of each chart is for the pilot to choose** (empty by default) **(Dana)**.
+  The pilot can add charts (up to 4), remove them, and change any axis.
+- **The selections are remembered (Dana)**: which charts, which readings on which axis, kept across
+  restarts and used for the next flight opened. A reading the newly opened file doesn't have is left
+  out of that chart silently, and comes back when a file has it.
 - **Colours** **(call)**: cylinders 1–4 get the same four colours in EGT and CHT (EGT 2 and CHT 2 are
   easy to match); right-axis lines are dashed so it is clear which axis they read against; other
   readings get distinct colours from a fixed palette. Each chart shows a small legend.
 
 ```
 ┌ 20261207 KLKR-KLKR (21:04–21:32Z) ──────────────── [+] [–] [Reset] [X] ┐
-│ Chart 1  Left: [EGT 1][EGT 2][EGT 3][EGT 4][+]  Right: [CHT 1]…[+]  [🗑] │
-│ 1500┤ ~~~~~~~~ EGT (solid)                               ├ 400          │
-│ 1000┤ ____/  - - - CHT (dashed)                          ├ 300          │
-│ Chart 2  Left: [RPM][+]  Right: [Fuel Flow][+]                     [🗑] │
-│ 2700┤ ‾‾‾‾‾‾\______                                      ├ 10           │
+│ Chart 1  Left: [CHT 1][CHT 2][CHT 3][CHT 4][+]  Right: [RPM][+]     [🗑] │
+│  400┤      ______ CHT (solid)                        ├ 2700             │
+│  300┤ ____/   - - - RPM (dashed, chosen)             ├ 2000             │
+│ Chart 2  Left: [EGT 1][EGT 2][EGT 3][EGT 4][+]  Right: [+]          [🗑] │
+│ 1500┤ ~~~~~~~~ EGT                                                      │
+│ 1000┤ ____/                                                             │
 │     └──────┬──────┬──────┬──────┬──────┬────                            │
 │          21:05  21:10  21:15  21:20  21:25  Z                           │
 │ [+ Add chart]                                                           │
