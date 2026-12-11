@@ -961,7 +961,7 @@ Recording stops automatically 60 seconds after engine shutdown (RPM ≤ 100). If
 
 Up to 4 charts are stacked on the page. Each has a left and a right axis, and each axis takes any readings you pick (for example CHT and EGT on the left, RPM on the right). The first chart starts with CHT 1-4 and the second with EGT 1-4. A reading the file doesn't have (an older recording) is skipped. The time scale is Zulu. Zoom with the **+** and **-** buttons or by pinching a chart with two fingers (the smallest span is 30 seconds), drag to pan, and **Reset** shows the whole flight. All charts share the same zoom. Tap a chart to read every plotted value at that moment; a reading that was blank at that second shows **—**.
 
-Zeros are drawn as recorded (an RPM of 0 is a point on the line). Only blank or non-numeric cells leave a gap. Your chart and reading selections are remembered for the next time you open the page.
+Zeros are drawn as recorded (an RPM of 0 is a point on the line). A blank or non-numeric cell leaves a gap, and so does any stretch of more than 5 seconds with no rows (for example an engine monitor dropout): the line stops and starts again, it is never drawn across time when nothing was recorded. Rows whose time is earlier than the row before them (an engine monitor clock that stepped back) are not shown, and the line under the toolbar says how many were left out. Your chart and reading selections are remembered for the next time you open the page.
 
 ### Weather Recording
 

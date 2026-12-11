@@ -43,7 +43,8 @@ describe('MORE menu and app', () => {
     it('app creates FlightPlots and exposes it as this.flightPlots', () => {
         const app = readFileSync('web/app.js', 'utf8');
         expect(app).toContain('this.flightPlots = null;');
-        expect(app).toContain("if (typeof FlightPlots !== 'undefined') this.flightPlots = new FlightPlots();");
+        expect(app).toContain("if (typeof FlightPlots !== 'undefined') {");
+        expect(app).toContain('this.flightPlots = new FlightPlots();');
     });
     it('app hands flightPlots to the TabBar, after creating it (MORE reads c.flightPlots)', () => {
         const app = readFileSync('web/app.js', 'utf8');

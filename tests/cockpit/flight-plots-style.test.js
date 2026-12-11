@@ -51,6 +51,7 @@ describe('Flight Data CSS', () => {
             expect(rule(sel)['font-size'], sel).toBe('var(--text-xs)');
         }
         expect(rule('.fp-toolbar .logbook-btn')['font-size']).toBe('var(--text-sm)');
+        expect(rule('.fp-add-chart')['font-size']).toBe('var(--text-sm)');
         expect(rule('.fp-toolbar .fp-zoom-in, .fp-toolbar .fp-zoom-out')['font-size']).toBe('var(--text-xl)');
         for (const sel of ['.fp-row-name', '.fp-readout', '.fp-chip', '.fp-picker-row']) {
             expect(rule(sel)['font-size'], sel).toBe('var(--text-sm)');

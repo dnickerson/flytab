@@ -35,6 +35,9 @@ class FlightPlotsData {
      * columns holds every header column except NON_PLOTTABLE; plottable is those
      * with at least one finite non-zero value, in header order.
      * Throws 'too many rows' past MAX_ROWS kept rows, 'no data' if none has a time.
+     * dropped counts rows left out because their time is not after the last kept row's
+     * (after the 24 h correction): times must only rise for the chart, and shifting them
+     * would show readings at a time they were not taken, so the page tells the pilot instead.
      */
     static parseCsv(text) {
         const lines = String(text).split(/\r?\n/);
@@ -51,7 +54,7 @@ class FlightPlotsData {
         const times = [];
         const cells = numeric.map(() => []);
         const seen = new Set();
-        let prevMs = null;
+        let prevMs = null, dropped = 0;
         if (iTime >= 0 && iDate >= 0) {
             for (let n = 1; n < lines.length; n++) {
                 const line = lines[n];
@@ -65,7 +68,7 @@ class FlightPlotsData {
                 seen.add(key);
                 if (prevMs != null && ms < prevMs - 43200000) ms += 86400000;
                 else if (prevMs != null && ms > prevMs + 43200000) ms -= 86400000;
-                if (prevMs != null && ms <= prevMs) continue;   // out of order after the correction: drop it
+                if (prevMs != null && ms <= prevMs) { dropped++; continue; }   // out of order after the correction
                 prevMs = ms;
                 if (times.length >= FlightPlotsData.MAX_ROWS) throw new Error('too many rows');
                 times.push(ms);
@@ -85,10 +88,65 @@ class FlightPlotsData {
             columns[header[idx]] = arr;
             if (arr.some((v) => v !== 0 && !Number.isNaN(v))) plottable.push(header[idx]);
         });
-        return { times, columns, plottable };
+        return { times, columns, plottable, dropped };
     }
 
     static MIN_SPAN_MS = 30000;
+    /** Rows are 2 s apart (1-4 s in 99.8% of 117k steps over 115 recordings); a longer step is a gap. */
+    static GAP_MS = 5000;
+
+    /** First index with times[i] >= ms (times.length if none). */
+    static lowerBound(times, ms) {
+        let lo = 0, hi = times.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (times[mid] < ms) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    /**
+     * Chart points [{x, y}] for one reading over the visible range [min, max], in time order.
+     * - Gaps: a blank cell, or a step of more than GAP_MS between rows, gives one {x, y: null}
+     *   point, so the line (spanGaps false) breaks instead of being drawn across time when
+     *   nothing was recorded.
+     * - Decimation: the range is cut into `buckets` (about one per pixel); in each bucket every
+     *   unbroken run keeps only its first, lowest, highest and last sample. Blanks are never
+     *   compared, so they can't hide a real minimum (Chart.js 4.4.1's min-max takes null as 0).
+     *   With more buckets than samples the points are the samples themselves.
+     * One sample beyond each end is included so the line reaches the chart edges.
+     */
+    static linePoints(times, col, min, max, buckets) {
+        const out = [];
+        const n = times.length;
+        if (!n) return out;
+        const lo = Math.max(0, FlightPlotsData.lowerBound(times, min) - 1);
+        const hi = Math.min(n - 1, FlightPlotsData.lowerBound(times, max));
+        const span = max - min;
+        const nb = Math.max(1, Math.floor(buckets) || 1);
+        const bucketOf = (t) => (span > 0 ? Math.floor((t - min) / span * nb) : 0);
+        const gapPoint = (x) => { if (out.length && out[out.length - 1].y !== null) out.push({ x, y: null }); };
+        let run = null;   // { b, first, lo, hi, last } sample indices of the open run
+        const flush = () => {
+            if (!run) return;
+            const idx = [...new Set([run.first, run.lo, run.hi, run.last])].sort((a, b) => a - b);
+            for (const i of idx) out.push({ x: times[i], y: col[i] });
+            run = null;
+        };
+        for (let k = lo; k <= hi; k++) {
+            const t = times[k], v = col[k];
+            if (k > lo && t - times[k - 1] > FlightPlotsData.GAP_MS) { flush(); gapPoint((times[k - 1] + t) / 2); }
+            if (!Number.isFinite(v)) { flush(); gapPoint(t); continue; }
+            const b = bucketOf(t);
+            if (run && run.b !== b) flush();
+            if (!run) { run = { b, first: k, lo: k, hi: k, last: k }; continue; }
+            run.last = k;
+            if (v < col[run.lo]) run.lo = k;
+            if (v > col[run.hi]) run.hi = k;
+        }
+        flush();
+        return out;
+    }
     static TICK_STEPS_MS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].map(s => s * 1000);
 
     /** Whole-UTC multiples of a round step inside [min, max]; the step is chosen for about `target` ticks. */

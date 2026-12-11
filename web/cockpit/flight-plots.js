@@ -8,6 +8,8 @@
 class FlightPlots {
     static BASE_URL = 'http://localhost:9090/flights/';
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
+    /** Older builds wrote ADS-B traffic logs as *_traffic.csv into the same folder: not engine data. */
+    static TRAFFIC_RE = /_traffic\.csv$/i;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
     /** Fixed y-axis width (px) on every chart, so stacked charts' time axes line up. */
@@ -112,7 +114,7 @@ class FlightPlots {
         this._titleEl.textContent = name.replace(/\.csv$/, '') + '  '
             + FlightPlotsData.formatZulu(this._bounds.min).slice(0, 5) + '–'
             + FlightPlotsData.formatZulu(this._bounds.max).slice(0, 5) + 'Z';
-        this._readoutEl.textContent = 'Tap a chart to read values';
+        this._readoutEl.textContent = this._idleReadout();
         this._showView('plot');
         this._renderAll();
     }
@@ -176,6 +178,7 @@ class FlightPlots {
         this._readoutEl = this._el_('div', 'fp-readout');
         this._chartsEl = this._el_('div', 'fp-charts');
         this._plotEl.append(bar, this._readoutEl, this._chartsEl);
+        this._wireGestures(this._chartsEl);
 
         el.append(header, this._listEl, this._msgEl, this._plotEl);
         document.body.appendChild(el);
@@ -236,7 +239,8 @@ class FlightPlots {
         let n = 0;
         for (const it of items) {
             const name = it && it.name;
-            if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name) || name === skip) continue;
+            if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name) || FlightPlots.TRAFFIC_RE.test(name)
+                || name === skip) continue;
             this._listed.set(name, it.size_bytes);
             n++;
             const row = this._button('logbook-entry fp-row', '', () => this.open(name));
@@ -312,6 +316,8 @@ class FlightPlots {
             axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
             for (const name of shown[side]) {
                 const chip = this._button('fp-chip', name, () => this._removeReading(i, side, name));
+                // Inline hex on purpose: the chip must match its Chart.js line, and Chart.js can't
+                // read CSS variables (CLAUDE.md Chart.js colours). The colours are fixed, not file data.
                 chip.style.borderColor = FlightPlotsData.color(name);
                 axis.appendChild(chip);
             }
@@ -323,18 +329,20 @@ class FlightPlots {
         const canvas = this._el_('canvas', 'fp-canvas');
         wrap.appendChild(canvas);
         block.append(head, wrap);
-        this._wireGestures(canvas, () => this._charts[this._blocks.indexOf(block)]);
+        canvas.style.touchAction = 'none';   // the browser must not scroll or zoom the page under a chart gesture
         return block;
     }
 
+    /** Points for one reading over the current range; fpLines refreshes them before every update. */
+    _points(name, min, max, width) {
+        return FlightPlotsData.linePoints(this._data.times, this._data.columns[name], min, max, width);
+    }
+
     _datasets(names, axisId, dashed) {
-        const { times, columns } = this._data;
+        const width = this._chartsEl.clientWidth || 1000;
         return names.map(name => {
-            const col = columns[name];
-            const pts = new Array(times.length);
-            for (let k = 0; k < times.length; k++) pts[k] = { x: times[k], y: Number.isFinite(col[k]) ? col[k] : null };
             return {
-                label: name, data: pts, borderColor: FlightPlotsData.color(name), borderWidth: 2,
+                label: name, fpName: name, data: this._points(name, this._range.min, this._range.max, width), borderColor: FlightPlotsData.color(name), borderWidth: 2,
                 pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: dashed ? [6, 4] : []
             };
         });
@@ -360,15 +368,28 @@ class FlightPlots {
                 ctx.restore();
             }
         };
+        // Gap-aware min-max points for the visible range, at about one bucket per pixel. Runs on
+        // every update (zoom, pan, resize), replacing Chart.js's decimation (see linePoints).
+        const linesPlugin = {
+            id: 'fpLines',
+            beforeUpdate(chart) {
+                if (!self._data) return;
+                const x = chart.options.scales.x;
+                for (const ds of chart.data.datasets) {
+                    if (typeof ds.fpName === 'string') ds.data = self._points(ds.fpName, x.min, x.max, chart.width || 1000);
+                }
+            }
+        };
         const fixWidth = (scale) => { scale.width = FlightPlots.Y_AXIS_WIDTH; };
         this._charts[i] = new Chart(canvas, {
             type: 'line',
             data: { datasets: [...this._datasets(shown.left, 'yLeft', false), ...this._datasets(shown.right, 'yRight', true)] },
             options: {
                 animation: false, parsing: false, normalized: true, spanGaps: false,
+                events: [],   // no Chart.js hover work per touch: FlyTab's pointer handlers do all input
                 responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'nearest', intersect: false },
-                plugins: { tooltip: { enabled: false }, decimation: { enabled: true, algorithm: 'min-max' }, legend: { display: true, labels: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } } },
+                plugins: { tooltip: { enabled: false }, legend: { display: true, labels: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } } },
                 scales: {
                     x: { type: 'linear', min: this._range.min, max: this._range.max,
                         afterBuildTicks: (scale) => {
@@ -385,7 +406,7 @@ class FlightPlots {
                         ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } }
                 }
             },
-            plugins: [readoutPlugin]
+            plugins: [linesPlugin, readoutPlugin]
         });
     }
 
@@ -424,6 +445,13 @@ class FlightPlots {
         this._closePicker();
         this._renderAll();
         this._refreshReadout();
+    }
+
+    /** Readout text before a tap; names rows parseCsv left out for being out of time order. */
+    _idleReadout() {
+        const n = this._data ? this._data.dropped : 0;
+        return 'Tap a chart to read values'
+            + (n > 0 ? '  \u00b7  ' + n + (n === 1 ? ' row' : ' rows') + ' out of time order not shown' : '');
     }
 
     _refreshReadout() {
@@ -496,7 +524,7 @@ class FlightPlots {
     _reset() {
         if (!this._data) return;
         this._readoutT = null;
-        this._readoutEl.textContent = 'Tap a chart to read values';
+        this._readoutEl.textContent = this._idleReadout();
         this._setRange(this._bounds);
     }
 
@@ -515,31 +543,44 @@ class FlightPlots {
         for (const c of this._charts) if (c) c.update('none');
     }
 
-    _wireGestures(canvas, getChart) {
-        const ptrs = new Map();
+    /**
+     * Zoom, pan and tap for every chart, wired once on the charts container. Fingers are tracked
+     * across all charts, so a pinch with one finger on each of two stacked charts zooms instead
+     * of acting as two drags. The x axes line up (fixed y-axis width), so any chart's x scale
+     * converts a finger's position; the first finger's chart is used.
+     */
+    _wireGestures(container) {
+        const ptrs = new Map();   // pointerId -> { x, y, canvas }
         let g = null;
-        const left = () => canvas.getBoundingClientRect().left;
-        canvas.style.touchAction = 'none';
-        canvas.addEventListener('pointerdown', (e) => {
-            ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const chartOf = (canvas) => {
+            const i = this._blocks.indexOf(canvas && canvas.closest('.fp-block'));
+            return i >= 0 ? this._charts[i] : null;
+        };
+        const leftOf = (canvas) => canvas.getBoundingClientRect().left;
+        container.addEventListener('pointerdown', (e) => {
+            const canvas = e.target && e.target.closest ? e.target.closest('canvas.fp-canvas') : null;
+            if (!canvas) return;   // chips, buttons: their own taps
+            ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, canvas });
             try { canvas.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
-            if (ptrs.size === 1) g = { startX: e.clientX, startY: e.clientY, lastX: e.clientX, panning: false, multi: false, lastDist: 0 };
+            if (ptrs.size === 1) g = { canvas, startX: e.clientX, startY: e.clientY, lastX: e.clientX, panning: false, multi: false, lastDist: 0 };
             else if (g) {
                 g.multi = true;
                 const [a, b] = [...ptrs.values()];
                 g.lastDist = Math.max(1, Math.abs(a.x - b.x));
             }
         });
-        canvas.addEventListener('pointermove', (e) => {
+        container.addEventListener('pointermove', (e) => {
             const p = ptrs.get(e.pointerId);
-            const chart = getChart();
-            if (!p || !g || !this._data || !chart || !chart.scales || !chart.scales.x) return;
+            if (!p || !g || !this._data) return;
+            const chart = chartOf(g.canvas);
+            if (!chart || !chart.scales || !chart.scales.x) return;
             p.x = e.clientX; p.y = e.clientY;
             const sx = chart.scales.x;
+            const left = leftOf(g.canvas);
             if (ptrs.size >= 2) {
                 const [a, b] = [...ptrs.values()];
                 const d = Math.max(1, Math.abs(a.x - b.x));
-                const centre = sx.getValueForPixel((a.x + b.x) / 2 - left());
+                const centre = sx.getValueForPixel((a.x + b.x) / 2 - left);
                 if (g.lastDist > 0 && Number.isFinite(centre)) {
                     this._setRange(FlightPlotsData.zoom(this._range, g.lastDist / d, centre, this._bounds));
                 }
@@ -548,27 +589,32 @@ class FlightPlots {
             }
             if (!g.panning && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > FlightPlots.TAP_SLOP_PX) g.panning = true;
             if (g.panning) {
-                const delta = sx.getValueForPixel(g.lastX - left()) - sx.getValueForPixel(e.clientX - left());
+                const delta = sx.getValueForPixel(g.lastX - left) - sx.getValueForPixel(e.clientX - left);
                 g.lastX = e.clientX;
                 if (Number.isFinite(delta)) this._setRange(FlightPlotsData.pan(this._range, delta, this._bounds));
             }
         });
         const end = (e, cancelled) => {
-            if (!ptrs.delete(e.pointerId)) return;
-            try { canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+            const p = ptrs.get(e.pointerId);
+            if (!p) return;
+            ptrs.delete(e.pointerId);
+            try { p.canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
             if (ptrs.size === 0) {
                 const tap = g && !cancelled && !g.panning && !g.multi;
                 g = null;
-                const chart = getChart();
+                const chart = chartOf(p.canvas);
                 const a = chart && chart.chartArea;
-                const inside = a && (() => { const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; return x >= a.left && x <= a.right && y >= a.top && y <= a.bottom; })();
-                if (tap && inside && chart.scales && chart.scales.x) this._setReadout(chart.scales.x.getValueForPixel(e.clientX - left()));
+                const r = p.canvas.getBoundingClientRect();
+                const x = e.clientX - r.left, y = e.clientY - r.top;
+                const inside = a && x >= a.left && x <= a.right && y >= a.top && y <= a.bottom;
+                if (tap && inside && chart.scales && chart.scales.x) this._setReadout(chart.scales.x.getValueForPixel(x));
             } else if (g) {
                 const rest = [...ptrs.values()][0];
+                g.canvas = rest.canvas;
                 g.startX = g.lastX = rest.x; g.startY = rest.y; g.panning = false; g.multi = true;
             }
         };
-        canvas.addEventListener('pointerup', (e) => end(e, false));
-        canvas.addEventListener('pointercancel', (e) => end(e, true));
+        container.addEventListener('pointerup', (e) => end(e, false));
+        container.addEventListener('pointercancel', (e) => end(e, true));
     }
 }

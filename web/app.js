@@ -3,7 +3,7 @@
  * Android Capacitor cockpit app. All data local. Pi for live telemetry only.
  */
 
-const FLYTAB_VERSION = 'v13.31';
+const FLYTAB_VERSION = 'v13.32';
 
 // === Diagnostic Logger (ring buffer in localStorage) ==========
 // Kept in memory and saved at most every FLUSH_MS (errors at once). Every log()
@@ -955,7 +955,10 @@ class FlyTabApp {
         }
 
         // Flight Data page (engine plots from recorded CSVs)
-        if (typeof FlightPlots !== 'undefined') this.flightPlots = new FlightPlots();
+        // (guarded: a failure here must not stop the route table and tab bar below)
+        if (typeof FlightPlots !== 'undefined') {
+            this._guard('Flight Data', () => { this.flightPlots = new FlightPlots(); });
+        }
 
         // Route table (bottom sheet, replaces navlog)
         if (typeof RouteTable !== 'undefined') {
