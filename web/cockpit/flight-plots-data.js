@@ -1,0 +1,235 @@
+/**
+ * Flight Data plots: pure data helpers (no DOM, no Chart.js).
+ * Parses a FlyTab flight CSV into time + per-column Float64Array series.
+ * File contents are untrusted: column names are kept verbatim as plain text;
+ * escaping is the UI's job.
+ */
+class FlightPlotsData {
+    static MAX_BYTES = 20 * 1024 * 1024;
+    static MAX_ROWS = 100000;
+    static NON_PLOTTABLE = ['Zulu_Time', 'date', 'time_z', 'Operating_Condition', 'ml_phase', 'event'];
+
+    /** Epoch ms from 'YYYY-MM-DD' + 'h:mm:ss AM|PM' or 'HH:mm:ss'; null if either part is not parsable. */
+    static parseTime(date, time) {
+        const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+        if (!d) return null;
+        let h, m, s;
+        const t12 = /^(\d{1,2}):(\d{2}):(\d{2}) (AM|PM)$/.exec(time || '');
+        if (t12) {
+            if (+t12[1] < 1 || +t12[1] > 12) return null;
+            h = (+t12[1] % 12) + (t12[4] === 'PM' ? 12 : 0);
+            m = +t12[2]; s = +t12[3];
+        } else {
+            const t24 = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(time || '');
+            if (!t24 || +t24[1] > 23) return null;
+            h = +t24[1]; m = +t24[2]; s = +t24[3];
+        }
+        if (m > 59 || s > 59) return null;
+        return Date.UTC(+d[1], +d[2] - 1, +d[3], h, m, s);
+    }
+
+    /**
+     * { times, columns, plottable } from flight CSV text. First row per
+     * date + Zulu_Time wins; a step of more than 12 h between kept rows is a wrong
+     * date across 00:00Z and is corrected by 24 h (as Logbook.mlFromCsv does).
+     * columns holds every header column except NON_PLOTTABLE; plottable is those
+     * with at least one finite non-zero value, in header order.
+     * Throws 'too many rows' past MAX_ROWS kept rows, 'no data' if none has a time.
+     */
+    static parseCsv(text) {
+        const lines = String(text).split(/\r?\n/);
+        const header = lines[0].split(',');
+        const iTime = header.indexOf('Zulu_Time'), iDate = header.indexOf('date');
+        const numeric = [];
+        const names = new Set();   // a repeated header name: the first column wins
+        header.forEach((name, i) => {
+            if (FlightPlotsData.NON_PLOTTABLE.includes(name) || names.has(name)) return;
+            names.add(name);
+            numeric.push(i);
+        });
+
+        const times = [];
+        const cells = numeric.map(() => []);
+        const seen = new Set();
+        let prevMs = null;
+        if (iTime >= 0 && iDate >= 0) {
+            for (let n = 1; n < lines.length; n++) {
+                const line = lines[n];
+                if (!line || line === lines[0]) continue;
+                const f = line.split(',');
+                if (f.length !== header.length) continue;
+                let ms = FlightPlotsData.parseTime(f[iDate], f[iTime]);
+                if (ms == null) continue;
+                const key = f[iDate] + ' ' + f[iTime];
+                if (seen.has(key)) continue;
+                seen.add(key);
+                if (prevMs != null && ms < prevMs - 43200000) ms += 86400000;
+                else if (prevMs != null && ms > prevMs + 43200000) ms -= 86400000;
+                if (prevMs != null && ms <= prevMs) continue;   // out of order after the correction: drop it
+                prevMs = ms;
+                if (times.length >= FlightPlotsData.MAX_ROWS) throw new Error('too many rows');
+                times.push(ms);
+                for (let k = 0; k < numeric.length; k++) {
+                    const cell = f[numeric[k]];
+                    const v = cell.trim() !== '' ? Number(cell) : NaN;
+                    cells[k].push(Number.isFinite(v) ? v : NaN);
+                }
+            }
+        }
+        if (!times.length) throw new Error('no data');
+
+        const columns = Object.create(null);   // keys are untrusted header text
+        const plottable = [];
+        numeric.forEach((idx, k) => {
+            const arr = Float64Array.from(cells[k]);
+            columns[header[idx]] = arr;
+            if (arr.some((v) => v !== 0 && !Number.isNaN(v))) plottable.push(header[idx]);
+        });
+        return { times, columns, plottable };
+    }
+
+    static MIN_SPAN_MS = 30000;
+    static TICK_STEPS_MS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].map(s => s * 1000);
+
+    /** Whole-UTC multiples of a round step inside [min, max]; the step is chosen for about `target` ticks. */
+    static timeTicks(min, max, target = 7) {
+        if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) return [];
+        const span = max - min;
+        let step = FlightPlotsData.TICK_STEPS_MS[0], best = Infinity;
+        for (const s of FlightPlotsData.TICK_STEPS_MS) {
+            const d = Math.abs(span / s - target);
+            if (d < best) { best = d; step = s; }
+        }
+        const out = [];
+        for (let v = Math.ceil(min / step) * step; v <= max; v += step) out.push(v);
+        return out;
+    }
+
+    /** Axis label for a tick: HH:MM when the step is a minute or more, HH:MM:SS below. */
+    static tickLabel(ms, stepMs) {
+        return FlightPlotsData.formatZulu(ms).slice(0, stepMs >= 60000 ? 5 : 8);
+    }
+
+    /** The saved layout rejects names over 64 characters (_validLayout), so such a reading can't be kept. */
+    static isSavableName(name) {
+        return typeof name === 'string' && name.length <= 64;
+    }
+
+    /** Range with span >= min(MIN_SPAN_MS, bounds span), <= bounds span, shifted inside bounds. */
+    static clamp(range, bounds) {
+        const bSpan = bounds.max - bounds.min;
+        const floor = Math.min(FlightPlotsData.MIN_SPAN_MS, bSpan);
+        let span = Number.isFinite(range.max - range.min) ? range.max - range.min : bSpan;
+        span = Math.min(Math.max(span, floor), bSpan);
+        let min = Number.isFinite(range.min) ? range.min : bounds.min;
+        min = Math.min(Math.max(min, bounds.min), bounds.max - span);
+        return { min, max: min + span };
+    }
+
+    /** Scale the span by factor (< 1 zooms in), keeping centerMs at the same fraction of the span. */
+    static zoom(range, factor, centerMs, bounds) {
+        const span = range.max - range.min;
+        const frac = span > 0 ? (centerMs - range.min) / span : 0.5;
+        const bSpan = bounds.max - bounds.min;
+        const floor = Math.min(FlightPlotsData.MIN_SPAN_MS, bSpan);
+        const newSpan = Math.min(Math.max(span * factor, floor), bSpan);
+        const min = centerMs - frac * newSpan;
+        return FlightPlotsData.clamp({ min, max: min + newSpan }, bounds);
+    }
+
+    static pan(range, deltaMs, bounds) {
+        return FlightPlotsData.clamp({ min: range.min + deltaMs, max: range.max + deltaMs }, bounds);
+    }
+
+    /** Index of the time nearest ms (ties go to the earlier); -1 for empty times. */
+    static indexAt(times, ms) {
+        if (!times.length) return -1;
+        let lo = 0, hi = times.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (times[mid] < ms) lo = mid + 1; else hi = mid;
+        }
+        if (lo > 0 && ms - times[lo - 1] <= times[lo] - ms) return lo - 1;
+        return lo;
+    }
+
+    static formatValue(v) {
+        return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '\u2014';
+    }
+
+    /** HH:MM:SS UTC. */
+    static formatZulu(ms) {
+        if (!Number.isFinite(ms)) return '\u2014';
+        return new Date(ms).toISOString().slice(11, 19);
+    }
+
+    // ---- Layout, groups and colours ----
+
+    static get MAX_CHARTS() { return 4; }
+    static get LAYOUT_KEY() { return 'flytab_plot_layout'; }
+    static get DEFAULT_LAYOUT() {
+        return [
+            { left: ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4'], right: [] },
+            { left: ['EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'], right: [] }
+        ];
+    }
+
+    /** Fresh, sanitised copy of a layout, or null if it is not a valid layout. */
+    static _validLayout(layout) {
+        if (!Array.isArray(layout) || layout.length < 1 || layout.length > FlightPlotsData.MAX_CHARTS) return null;
+        const names = a => Array.isArray(a) && a.every(n => typeof n === 'string' && n.length <= 64);
+        const out = [];
+        for (const c of layout) {
+            if (!c || typeof c !== 'object' || !names(c.left) || !names(c.right)) return null;
+            out.push({ left: c.left.slice(), right: c.right.slice() });
+        }
+        return out;
+    }
+
+    static loadLayout() {
+        try {
+            const raw = localStorage.getItem(FlightPlotsData.LAYOUT_KEY);
+            if (raw !== null) {
+                const ok = FlightPlotsData._validLayout(JSON.parse(raw));
+                if (ok) return ok;
+            }
+        } catch { /* corrupt JSON or storage unavailable: use the default */ }
+        return FlightPlotsData.DEFAULT_LAYOUT;
+    }
+
+    static saveLayout(layout) {
+        const ok = FlightPlotsData._validLayout(layout);
+        if (!ok) return;
+        try { localStorage.setItem(FlightPlotsData.LAYOUT_KEY, JSON.stringify(ok)); } catch { /* storage full/denied */ }
+    }
+
+    /** Layout with each axis limited to readings present in the file; input is not modified. */
+    static forFile(layout, plottable) {
+        const have = new Set(plottable);
+        return layout.map(c => ({
+            left: c.left.filter(n => have.has(n)),
+            right: c.right.filter(n => have.has(n))
+        }));
+    }
+
+    static group(name) {
+        if (/^(EGT|CHT)\b|Oil Temp|Carb Temp|Spread|Max EGT/.test(name)) return 'Engine temps';
+        if (/RPM|^MP$|Fuel Flow|Percent|SFC/.test(name)) return 'Engine';
+        if (/Pressure/.test(name)) return 'Pressures';
+        if (/Volts|Amps/.test(name)) return 'Electrical';
+        if (/Gallons|Fuel Level/.test(name)) return 'Fuel';
+        if (/longitude|latitude|altitude_ft|speed_kts|bank|pitch|acc_vert|course/.test(name)) return 'GPS';
+        if (/^ml_/.test(name)) return 'ML';
+        return 'Other';
+    }
+
+    static color(name) {
+        const cyl = /^(?:EGT|CHT) ([1-4])$/.exec(name);
+        // Saturated darks, each >= 4.5:1 on the white chart (sunlight); light tints vanish outdoors.
+        if (cyl) return ['#c8102e', '#1a7f37', '#0050c8', '#b35900'][cyl[1] - 1];
+        const pal = ['#6a1b9a', '#00796b', '#ad1457', '#5d4037', '#37474f', '#283593', '#6b6b00', '#800000'];
+        let h = 0;
+        for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
+        return pal[h % pal.length];
+    }
+}
