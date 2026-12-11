@@ -361,3 +361,74 @@ describe('FlightPlots page', () => {
         expect(fp._readoutT).not.toBeNull();
     });
 });
+
+describe('review fixes', () => {
+    const ctl = () => { const d = document.createElement('div'); d.className = 'leaflet-control-container'; document.body.appendChild(d); return d; };
+
+    it('hide() with another full-screen page open keeps the map controls hidden', async () => {
+        const c = ctl();
+        await fp.show(); await flush();
+        expect(c.style.display).toBe('none');
+        const lb = document.createElement('div'); lb.className = 'logbook-page visible'; document.body.appendChild(lb);
+        fp.hide();
+        expect(c.style.display).toBe('none');
+    });
+
+    it('hide() with nothing else open restores the map controls; a hide when not visible does nothing', async () => {
+        const c = ctl();
+        await fp.show(); await flush();
+        fp.hide();
+        expect(c.style.display).toBe('');
+        c.style.display = 'none';           // another page hid them
+        fp.hide();                          // not visible: must not touch them
+        expect(c.style.display).toBe('none');
+    });
+
+    it('a listed Content-Length over MAX_BYTES cancels the body and never reads the text', async () => {
+        const text = vi.fn(async () => 'x');
+        const cancel = vi.fn();
+        globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, text,
+            headers: { get: (h) => (h === 'Content-Length' ? String(FlightPlotsData.MAX_BYTES + 1) : null) },
+            body: { cancel } }));
+        const spy = vi.spyOn(FlightPlotsData, 'parseCsv');
+        await fp.open('20261207_KLKR-KLKR.csv');
+        expect(text).not.toHaveBeenCalled();
+        expect(cancel).toHaveBeenCalled();
+        expect(spy).not.toHaveBeenCalled();
+        expect(page().textContent).toMatch(/too large/i);
+    });
+
+    it('datasets have no hover dot', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        const ds = StubChart.instances[0].config.data.datasets;
+        expect(ds.length).toBeGreaterThan(0);
+        for (const d of ds) expect(d.pointHoverRadius).toBe(0);
+    });
+
+    it('the picker does not offer a reading name longer than 64 characters', async () => {
+        const long = 'L'.repeat(65);
+        files['20261207_KLKR-KLKR.csv'] = csv(HDR + ',' + long, [{ ...row(0), [long]: '5' }, { ...row(1), [long]: '6' }]);
+        await fp.open('20261207_KLKR-KLKR.csv');
+        click(q('.fp-block')[0].querySelector('.fp-add-left'));
+        const names = q('.fp-picker-row').map((e) => e.textContent);
+        expect(names).toContain('RPM');
+        expect(names).not.toContain(long);
+    });
+
+    it('the time axis uses timeTicks via afterBuildTicks, with unique labels', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        const x = StubChart.instances[0].options.scales.x;
+        expect(typeof x.afterBuildTicks).toBe('function');
+        const scale = { min: Date.UTC(2026, 11, 7, 15, 0, 3), max: Date.UTC(2026, 11, 7, 15, 0, 33), ticks: [] };
+        x.afterBuildTicks(scale);
+        expect(scale.ticks.map((t) => FlightPlotsData.formatZulu(t.value))).toEqual(
+            ['15:00:05', '15:00:10', '15:00:15', '15:00:20', '15:00:25', '15:00:30']);
+        const labels = scale.ticks.map((t, i, a) => x.ticks.callback.call(scale, t.value, i, a));
+        expect(labels[0]).toBe('15:00:05');
+        expect(new Set(labels).size).toBe(labels.length);
+        const wide = { min: Date.UTC(2026, 11, 7, 15, 23, 5), max: Date.UTC(2026, 11, 7, 16, 25, 38), ticks: [] };
+        x.afterBuildTicks(wide);
+        expect(wide.ticks.map((t, i, a) => x.ticks.callback.call(wide, t.value, i, a))).toEqual(
+            ['15:30', '15:40', '15:50', '16:00', '16:10', '16:20']);
+    });
+});

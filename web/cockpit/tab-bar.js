@@ -109,6 +109,7 @@ class TabBar {
         if (c.fisbStatus?.hide) c.fisbStatus.hide();
         c.fisbWeather?.closeAdvisoryPanel?.();
         if (c.flightUpload?.hide) c.flightUpload.hide();
+        if (c.flightPlots?.hide) c.flightPlots.hide();
         if (c.radarPage?.hide) c.radarPage.hide();
         if (c.airportPopup?.close) c.airportPopup.close();
 

@@ -50,6 +50,25 @@ describe('MORE menu and app', () => {
     });
 });
 
+describe('tab bar closes Flight Data', () => {
+    it('_selectTab hides Flight Data with the other full-screen pages', () => {
+        const TabBar = new Function(readFileSync('web/cockpit/tab-bar.js', 'utf8') + '\nreturn TabBar;')();
+        const hide = vi.fn();
+        const tb = Object.create(TabBar.prototype);
+        tb._comps = { flightPlots: { hide } };
+        tb._tabBar = document.createElement('div');
+        tb._closeMoreDrawer = vi.fn();
+        tb._selectTab('map', null);
+        expect(hide).toHaveBeenCalledTimes(1);
+    });
+    it('the overlay watcher already covers the Flight Data page (it has class logbook-page)', () => {
+        const TabBar = new Function(readFileSync('web/cockpit/tab-bar.js', 'utf8') + '\nreturn TabBar;')();
+        expect(TabBar.FS_OVERLAY_SELECTORS.split(',')).toContain('.logbook-page');
+        const page = readFileSync('web/cockpit/flight-plots.js', 'utf8');
+        expect(page).toContain("'logbook-page fp-page'");
+    });
+});
+
 describe('logbook PLOT ENGINE DATA button', () => {
     it('shows for an edited entry with a valid csvFilename and opens that file', () => {
         const open = vi.fn();

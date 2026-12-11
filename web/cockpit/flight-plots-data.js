@@ -65,6 +65,7 @@ class FlightPlotsData {
                 seen.add(key);
                 if (prevMs != null && ms < prevMs - 43200000) ms += 86400000;
                 else if (prevMs != null && ms > prevMs + 43200000) ms -= 86400000;
+                if (prevMs != null && ms <= prevMs) continue;   // out of order after the correction: drop it
                 prevMs = ms;
                 if (times.length >= FlightPlotsData.MAX_ROWS) throw new Error('too many rows');
                 times.push(ms);
@@ -88,6 +89,31 @@ class FlightPlotsData {
     }
 
     static MIN_SPAN_MS = 30000;
+    static TICK_STEPS_MS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].map(s => s * 1000);
+
+    /** Whole-UTC multiples of a round step inside [min, max]; the step is chosen for about `target` ticks. */
+    static timeTicks(min, max, target = 7) {
+        if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) return [];
+        const span = max - min;
+        let step = FlightPlotsData.TICK_STEPS_MS[0], best = Infinity;
+        for (const s of FlightPlotsData.TICK_STEPS_MS) {
+            const d = Math.abs(span / s - target);
+            if (d < best) { best = d; step = s; }
+        }
+        const out = [];
+        for (let v = Math.ceil(min / step) * step; v <= max; v += step) out.push(v);
+        return out;
+    }
+
+    /** Axis label for a tick: HH:MM when the step is a minute or more, HH:MM:SS below. */
+    static tickLabel(ms, stepMs) {
+        return FlightPlotsData.formatZulu(ms).slice(0, stepMs >= 60000 ? 5 : 8);
+    }
+
+    /** The saved layout rejects names over 64 characters (_validLayout), so such a reading can't be kept. */
+    static isSavableName(name) {
+        return typeof name === 'string' && name.length <= 64;
+    }
 
     /** Range with span >= min(MIN_SPAN_MS, bounds span), <= bounds span, shifted inside bounds. */
     static clamp(range, bounds) {

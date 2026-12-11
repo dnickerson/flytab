@@ -10,6 +10,8 @@ class FlightPlots {
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
+    /** Visible pages that hide the Leaflet controls while open (each restores them itself on close). */
+    static CONTROL_HIDING_PAGES = '.logbook-page.visible, .config-editor-page.visible, .data-status-page.visible, .checklist-page.visible';
 
     constructor() {
         this._layout = FlightPlotsData.loadLayout();   // the user's layout; what gets saved
@@ -72,6 +74,12 @@ class FlightPlots {
             const resp = await fetch(FlightPlots.BASE_URL + encodeURIComponent(name),
                 { signal: AbortSignal.timeout(15000) });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const len = Number(resp.headers && resp.headers.get && resp.headers.get('Content-Length'));
+            if (len > FlightPlotsData.MAX_BYTES) {
+                try { if (resp.body && resp.body.cancel) resp.body.cancel(); } catch { /* ignore */ }
+                if (tok === this._token) tooBig();
+                return;
+            }
             text = await resp.text();
         } catch {
             if (tok === this._token) this._showMessage('Couldn\'t open ' + name);
@@ -103,6 +111,7 @@ class FlightPlots {
     }
 
     hide() {
+        if (!this._el.classList.contains('visible')) return;   // not open: leave the map controls to whoever hid them
         this._token++;
         this._listToken++;
         this._closePicker();
@@ -114,7 +123,9 @@ class FlightPlots {
         this._name = null;
         this._chartsEl.textContent = '';
         this._el.classList.remove('visible');
-        this._setMapControlsVisible(true);
+        // Another page that hides the map controls may still be open (e.g. the logbook behind PLOT ENGINE DATA).
+        const other = [...document.querySelectorAll(FlightPlots.CONTROL_HIDING_PAGES)].some(e => e !== this._el);
+        if (!other) this._setMapControlsVisible(true);
     }
 
     // ========== DOM ==========
@@ -317,7 +328,7 @@ class FlightPlots {
             for (let k = 0; k < times.length; k++) pts[k] = { x: times[k], y: Number.isFinite(col[k]) ? col[k] : null };
             return {
                 label: name, data: pts, borderColor: FlightPlotsData.color(name), borderWidth: 1.5,
-                pointRadius: 0, yAxisID: axisId, borderDash: dashed ? [6, 4] : []
+                pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: dashed ? [6, 4] : []
             };
         });
     }
@@ -352,7 +363,13 @@ class FlightPlots {
                 plugins: { tooltip: { enabled: false }, decimation: { enabled: true, algorithm: 'min-max' }, legend: { display: true } },
                 scales: {
                     x: { type: 'linear', min: this._range.min, max: this._range.max,
-                        ticks: { callback: (v) => FlightPlotsData.formatZulu(v).slice(0, 5) } },
+                        afterBuildTicks: (scale) => {
+                            scale.ticks = FlightPlotsData.timeTicks(scale.min, scale.max).map(value => ({ value }));
+                        },
+                        ticks: {
+                            callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
+                                ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)
+                        } },
                     yLeft: { position: 'left', display: shown.left.length > 0 },
                     yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false } }
                 }
@@ -414,6 +431,7 @@ class FlightPlots {
         const body = this._el_('div', 'fp-picker-body');
         const groups = new Map();
         for (const name of this._data.plottable) {
+            if (!FlightPlotsData.isSavableName(name)) continue;   // a longer name would make the layout unsavable
             const g = FlightPlotsData.group(name);
             if (!groups.has(g)) groups.set(g, []);
             groups.get(g).push(name);

@@ -133,12 +133,11 @@ describe('parseCsv', () => {
         expect(r.plottable).toEqual(['RPM', 'EGT 1']);
     });
 
-    it('a forward jump of more than 12 h steps back a day', () => {
+    it('a forward jump of more than 12 h steps back a day, and the row is then dropped as out of order', () => {
         const r = FlightPlotsData.parseCsv(csv(H,
             '12:00:00 AM,2026-12-07,2300,1400',
             '11:59:59 PM,2026-12-07,2300,1400'));
-        expect(r.times[0]).toBe(Date.UTC(2026, 11, 7, 0, 0, 0));
-        expect(r.times[1]).toBe(Date.UTC(2026, 11, 6, 23, 59, 59));
+        expect(r.times).toEqual([Date.UTC(2026, 11, 7, 0, 0, 0)]);
     });
 
     it('limits', () => {
@@ -286,5 +285,58 @@ describe('layout', () => {
         expect(F.color('CHT 4')).toBe('#f58231');
         expect(F.color('RPM')).toBe(F.color('RPM'));
         expect(F.color('__proto__')).toMatch(/^#[0-9a-f]{6}$/);
+    });
+});
+
+describe('parseCsv monotonic times (review fix)', () => {
+    it('drops a row that goes back in time after the midnight correction', () => {
+        const text = csv(H, ...['03:29:19', '03:29:20', '03:29:18', '03:29:22'].map((t, i) => `${t},2026-10-07,${2400 + i},1400`));
+        const { times, columns } = FlightPlotsData.parseCsv(text);
+        expect(times.map(ms => FlightPlotsData.formatZulu(ms))).toEqual(['03:29:19', '03:29:20', '03:29:22']);
+        expect(Array.from(columns.RPM)).toEqual([2400, 2401, 2403]);
+    });
+});
+
+describe('timeTicks', () => {
+    const F = FlightPlotsData;
+    const t = (h, m, s = 0) => Date.UTC(2026, 11, 7, h, m, s);
+    const hms = (v) => F.formatZulu(v).slice(0, 5);
+    it('uses whole 10-minute marks for 15:23:05-16:25:38', () => {
+        const ticks = F.timeTicks(t(15, 23, 5), t(16, 25, 38));
+        expect(ticks.map(hms)).toEqual(['15:30', '15:40', '15:50', '16:00', '16:10', '16:20']);
+    });
+    it('uses 5 s ticks for a 30 s window', () => {
+        const ticks = F.timeTicks(t(16, 11, 3), t(16, 11, 33));
+        expect(ticks.map(F.formatZulu)).toEqual(['16:11:05', '16:11:10', '16:11:15', '16:11:20', '16:11:25', '16:11:30']);
+    });
+    it('stays within [min, max] and is empty for a bad range', () => {
+        const a = t(15, 23, 5), b = t(16, 25, 38);
+        for (const v of F.timeTicks(a, b)) { expect(v).toBeGreaterThanOrEqual(a); expect(v).toBeLessThanOrEqual(b); }
+        expect(F.timeTicks(5, 5)).toEqual([]);
+        expect(F.timeTicks(NaN, 10)).toEqual([]);
+        expect(F.timeTicks(10, 5)).toEqual([]);
+    });
+    it('gives about 4-12 ticks and unique labels at every zoom', () => {
+        const start = t(15, 23, 5);
+        for (const span of [30e3, 60e3, 2.5 * 60e3, 7 * 60e3, 20 * 60e3, 3753e3, 3 * 3600e3, 8 * 3600e3]) {
+            const ticks = F.timeTicks(start, start + span);
+            expect(ticks.length).toBeGreaterThanOrEqual(3);
+            expect(ticks.length).toBeLessThanOrEqual(12);
+            const step = ticks[1] - ticks[0];
+            const labels = ticks.map((v) => F.tickLabel(v, step));
+            expect(new Set(labels).size).toBe(labels.length);
+        }
+    });
+    it('tickLabel is HH:MM from a 60 s step and HH:MM:SS below', () => {
+        expect(F.tickLabel(t(15, 30), 600000)).toBe('15:30');
+        expect(F.tickLabel(t(15, 30), 60000)).toBe('15:30');
+        expect(F.tickLabel(t(15, 30, 15), 15000)).toBe('15:30:15');
+    });
+});
+
+describe('reading names the layout can hold', () => {
+    it('isSavableName rejects names over 64 characters', () => {
+        expect(FlightPlotsData.isSavableName('x'.repeat(64))).toBe(true);
+        expect(FlightPlotsData.isSavableName('x'.repeat(65))).toBe(false);
     });
 });
