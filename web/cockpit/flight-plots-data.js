@@ -104,7 +104,9 @@ class FlightPlotsData {
     static zoom(range, factor, centerMs, bounds) {
         const span = range.max - range.min;
         const frac = span > 0 ? (centerMs - range.min) / span : 0.5;
-        const newSpan = span * factor;
+        const bSpan = bounds.max - bounds.min;
+        const floor = Math.min(FlightPlotsData.MIN_SPAN_MS, bSpan);
+        const newSpan = Math.min(Math.max(span * factor, floor), bSpan);
         const min = centerMs - frac * newSpan;
         return FlightPlotsData.clamp({ min, max: min + newSpan }, bounds);
     }
@@ -126,11 +128,12 @@ class FlightPlotsData {
     }
 
     static formatValue(v) {
-        return Number.isNaN(v) ? '\u2014' : String(Math.round(v * 100) / 100);
+        return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '\u2014';
     }
 
     /** HH:MM:SS UTC. */
     static formatZulu(ms) {
+        if (!Number.isFinite(ms)) return '\u2014';
         return new Date(ms).toISOString().slice(11, 19);
     }
 }

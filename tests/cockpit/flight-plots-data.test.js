@@ -160,9 +160,7 @@ describe('range', () => {
         expect(FlightPlotsData.MIN_SPAN_MS).toBe(30000);
         const b = { min: 0, max: 40000 };
         const r = FlightPlotsData.zoom({ ...b }, 0.5, 20000, b);
-        expect(r.max - r.min).toBe(30000);
-        expect(r.min).toBeGreaterThanOrEqual(0);
-        expect(r.max).toBeLessThanOrEqual(40000);
+        expect(r).toEqual({ min: 5000, max: 35000 });
         expect(FlightPlotsData.zoom({ ...B }, 2, 1800000, B)).toEqual(B);
     });
 
@@ -199,5 +197,19 @@ describe('range', () => {
 
     it('formatZulu gives HH:MM:SS UTC', () => {
         expect(FlightPlotsData.formatZulu(Date.UTC(2026, 11, 7, 21, 4, 22))).toBe('21:04:22');
+    });
+
+    it('zoom keeps an off-centre cursor fraction and holds the window at the minimum span', () => {
+        expect(FlightPlotsData.zoom({ ...B }, 0.5, 900000, B)).toEqual({ min: 450000, max: 2250000 });
+        const w = { min: 1000000, max: 1030000 };
+        expect(FlightPlotsData.zoom({ ...w }, 0.5, 1015000, B)).toEqual(w);
+    });
+
+    it('formatZulu and formatValue give a dash for non-finite input', () => {
+        expect(FlightPlotsData.formatZulu(NaN)).toBe('\u2014');
+        expect(FlightPlotsData.formatZulu(undefined)).toBe('\u2014');
+        expect(FlightPlotsData.formatValue(undefined)).toBe('\u2014');
+        expect(FlightPlotsData.formatValue(Infinity)).toBe('\u2014');
+        expect(FlightPlotsData.formatValue(-Infinity)).toBe('\u2014');
     });
 });
