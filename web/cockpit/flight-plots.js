@@ -10,6 +10,8 @@ class FlightPlots {
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
+    /** Fixed y-axis width (px) on every chart, so stacked charts' time axes line up. */
+    static Y_AXIS_WIDTH = 56;
     /** Visible pages that hide the Leaflet controls while open (each restores them itself on close). */
     static CONTROL_HIDING_PAGES = '.logbook-page.visible, .config-editor-page.visible, .data-status-page.visible, .checklist-page.visible';
 
@@ -353,6 +355,7 @@ class FlightPlots {
                 ctx.restore();
             }
         };
+        const fixWidth = (scale) => { scale.width = FlightPlots.Y_AXIS_WIDTH; };
         this._charts[i] = new Chart(canvas, {
             type: 'line',
             data: { datasets: [...this._datasets(shown.left, 'yLeft', false), ...this._datasets(shown.right, 'yRight', true)] },
@@ -370,8 +373,8 @@ class FlightPlots {
                             callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
                                 ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)
                         } },
-                    yLeft: { position: 'left', display: shown.left.length > 0 },
-                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false } }
+                    yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth },
+                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth }
                 }
             },
             plugins: [readoutPlugin]

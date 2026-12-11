@@ -97,6 +97,18 @@ describe('FlightPlots page', () => {
         expect(fetchMock).toHaveBeenCalledWith('http://localhost:9090/flights/20261207_KLKR-KLKR.csv', expect.anything());
     });
 
+    it('every chart gives its y axes the same fixed width so the time axes line up', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        expect(FlightPlots.Y_AXIS_WIDTH).toBe(56);
+        for (const c of StubChart.instances) {
+            for (const id of ['yLeft', 'yRight']) {
+                const scale = { width: 31 };
+                c.options.scales[id].afterFit(scale);
+                expect(scale.width).toBe(56);
+            }
+        }
+    });
+
     it('zoom and pan apply to all charts', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
         click(q('.fp-add-chart')[0]);
