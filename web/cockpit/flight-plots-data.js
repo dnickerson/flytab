@@ -136,4 +136,73 @@ class FlightPlotsData {
         if (!Number.isFinite(ms)) return '\u2014';
         return new Date(ms).toISOString().slice(11, 19);
     }
+
+    // ---- Layout, groups and colours ----
+
+    static get MAX_CHARTS() { return 4; }
+    static get LAYOUT_KEY() { return 'flytab_plot_layout'; }
+    static get DEFAULT_LAYOUT() {
+        return [
+            { left: ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4'], right: [] },
+            { left: ['EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'], right: [] }
+        ];
+    }
+
+    /** Fresh, sanitised copy of a layout, or null if it is not a valid layout. */
+    static _validLayout(layout) {
+        if (!Array.isArray(layout) || layout.length < 1 || layout.length > FlightPlotsData.MAX_CHARTS) return null;
+        const names = a => Array.isArray(a) && a.every(n => typeof n === 'string' && n.length <= 64);
+        const out = [];
+        for (const c of layout) {
+            if (!c || typeof c !== 'object' || !names(c.left) || !names(c.right)) return null;
+            out.push({ left: c.left.slice(), right: c.right.slice() });
+        }
+        return out;
+    }
+
+    static loadLayout() {
+        try {
+            const raw = localStorage.getItem(FlightPlotsData.LAYOUT_KEY);
+            if (raw !== null) {
+                const ok = FlightPlotsData._validLayout(JSON.parse(raw));
+                if (ok) return ok;
+            }
+        } catch { /* corrupt JSON or storage unavailable: use the default */ }
+        return FlightPlotsData.DEFAULT_LAYOUT;
+    }
+
+    static saveLayout(layout) {
+        const ok = FlightPlotsData._validLayout(layout);
+        if (!ok) return;
+        try { localStorage.setItem(FlightPlotsData.LAYOUT_KEY, JSON.stringify(ok)); } catch { /* storage full/denied */ }
+    }
+
+    /** Layout with each axis limited to readings present in the file; input is not modified. */
+    static forFile(layout, plottable) {
+        const have = new Set(plottable);
+        return layout.map(c => ({
+            left: c.left.filter(n => have.has(n)),
+            right: c.right.filter(n => have.has(n))
+        }));
+    }
+
+    static group(name) {
+        if (/^(EGT|CHT)\b|Oil Temp|Carb Temp|Spread|Max EGT/.test(name)) return 'Engine temps';
+        if (/RPM|^MP$|Fuel Flow|Percent|SFC/.test(name)) return 'Engine';
+        if (/Pressure/.test(name)) return 'Pressures';
+        if (/Volts|Amps/.test(name)) return 'Electrical';
+        if (/Gallons|Fuel Level/.test(name)) return 'Fuel';
+        if (/longitude|latitude|altitude_ft|speed_kts|bank|pitch|acc_vert|course/.test(name)) return 'GPS';
+        if (/^ml_/.test(name)) return 'ML';
+        return 'Other';
+    }
+
+    static color(name) {
+        const cyl = /^(?:EGT|CHT) ([1-4])$/.exec(name);
+        if (cyl) return ['#e6194b', '#3cb44b', '#4363d8', '#f58231'][cyl[1] - 1];
+        const pal = ['#911eb4', '#42d4f4', '#f032e6', '#bfef45', '#fabed4', '#469990', '#9a6324', '#800000'];
+        let h = 0;
+        for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
+        return pal[h % pal.length];
+    }
 }

@@ -1,7 +1,7 @@
 /**
  * Flight Data plots: CSV parsing (pure data module, no DOM).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 
 const FlightPlotsData = new Function(readFileSync('web/cockpit/flight-plots-data.js', 'utf8') + '\nreturn FlightPlotsData;')();
@@ -211,5 +211,80 @@ describe('range', () => {
         expect(FlightPlotsData.formatValue(undefined)).toBe('\u2014');
         expect(FlightPlotsData.formatValue(Infinity)).toBe('\u2014');
         expect(FlightPlotsData.formatValue(-Infinity)).toBe('\u2014');
+    });
+});
+
+describe('layout', () => {
+    const F = FlightPlotsData;
+    beforeEach(() => localStorage.clear());
+
+    it('returns a fresh copy of the default when nothing is saved', () => {
+        const l = F.loadLayout();
+        expect(l).toEqual(F.DEFAULT_LAYOUT);
+        expect(l).not.toBe(F.DEFAULT_LAYOUT);
+        l[0].left.push('x');
+        expect(F.DEFAULT_LAYOUT[0].left).toHaveLength(4);
+    });
+    it('round-trips a saved layout', () => {
+        const l = [{ left: ['RPM'], right: ['Fuel Flow'] }];
+        F.saveLayout(l);
+        expect(F.loadLayout()).toEqual(l);
+    });
+    it('does not cap readings per axis', () => {
+        const names = Array.from({ length: 40 }, (_, i) => 'R' + i);
+        F.saveLayout([{ left: names, right: [] }]);
+        expect(F.loadLayout()).toEqual([{ left: names, right: [] }]);
+    });
+    it('forFile drops readings the file lacks, leaving the saved layout alone', () => {
+        const out = F.forFile(F.DEFAULT_LAYOUT, ['CHT 1', 'CHT 2', 'EGT 1']);
+        expect(out).toEqual([{ left: ['CHT 1', 'CHT 2'], right: [] }, { left: ['EGT 1'], right: [] }]);
+        expect(F.DEFAULT_LAYOUT[0].left).toHaveLength(4);
+    });
+    it('falls back to the default for invalid stored values', () => {
+        const bad = ['not json', '{}', '[]', 'null',
+            JSON.stringify(Array(5).fill({ left: [], right: [] })),
+            JSON.stringify([{ left: [1], right: [] }]),
+            JSON.stringify([{ left: ['x'.repeat(65)], right: [] }]),
+            JSON.stringify([{ left: ['a'] }]),
+            JSON.stringify([null])];
+        for (const raw of bad) {
+            localStorage.setItem(F.LAYOUT_KEY, raw);
+            expect(F.loadLayout()).toEqual(F.DEFAULT_LAYOUT);
+        }
+    });
+    it('keeps __proto__ as a plain name and survives storage exceptions', () => {
+        F.saveLayout([{ left: ['__proto__'], right: [] }]);
+        expect(F.loadLayout()[0].left).toEqual(['__proto__']);
+        expect(F.forFile(F.loadLayout(), ['RPM'])[0].left).toEqual([]);
+        const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+        expect(() => F.saveLayout([{ left: ['RPM'], right: [] }])).not.toThrow();
+        spy.mockRestore();
+        const spy2 = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+        expect(F.loadLayout()).toEqual(F.DEFAULT_LAYOUT);
+        spy2.mockRestore();
+    });
+    it('does not save an invalid layout', () => {
+        F.saveLayout([]);
+        F.saveLayout([{ left: [5], right: [] }]);
+        expect(localStorage.getItem(F.LAYOUT_KEY)).toBeNull();
+    });
+    it('group assigns picker sections in order', () => {
+        expect(F.group('CHT 3')).toBe('Engine temps');
+        expect(F.group('Oil Temp')).toBe('Engine temps');
+        expect(F.group('Oil Pressure')).toBe('Pressures');
+        expect(F.group('RPM')).toBe('Engine');
+        expect(F.group('Volts')).toBe('Electrical');
+        expect(F.group('Fuel Level')).toBe('Fuel');
+        expect(F.group('latitude')).toBe('GPS');
+        expect(F.group('ml_score')).toBe('ML');
+        expect(F.group('GP 2')).toBe('Other');
+    });
+    it('color is fixed per cylinder and stable otherwise', () => {
+        expect(F.color('EGT 2')).toBe('#3cb44b');
+        expect(F.color('CHT 2')).toBe('#3cb44b');
+        expect(F.color('EGT 1')).toBe('#e6194b');
+        expect(F.color('CHT 4')).toBe('#f58231');
+        expect(F.color('RPM')).toBe(F.color('RPM'));
+        expect(F.color('__proto__')).toMatch(/^#[0-9a-f]{6}$/);
     });
 });
