@@ -8,7 +8,9 @@
 class FlightPlots {
     static BASE_URL = 'http://localhost:9090/flights/';
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
-    /** Older builds wrote ADS-B traffic logs as *_traffic.csv into the same folder: not engine data. */
+    /** Recordings are named YYYYMMDD_HHMMZ.csv / YYYYMMDD_ROUTE.csv; the folder also holds Engine ML
+     *  score logs (engineml_*.csv) and, from older builds, ADS-B traffic logs (*_traffic.csv). */
+    static RECORDING_RE = /^\d{8}_[A-Za-z0-9_-]+\.csv$/;
     static TRAFFIC_RE = /_traffic\.csv$/i;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
@@ -157,10 +159,22 @@ class FlightPlots {
         const el = this._el = this._el_('div', 'logbook-page fp-page');
         const header = this._el_('div', 'logbook-header');
         this._titleEl = this._el_('span', 'logbook-title fp-title', 'Flight Data');
+        // Plot controls live in the title bar (compact layout for landscape, Dana 2026-12-10).
+        this._toolsEl = this._el_('div', 'fp-tools');
+        this._toolsEl.append(
+            this._button('logbook-btn fp-back', 'Back', () => this._backToList()),
+            this._button('logbook-btn fp-zoom-in', '+', () => this._zoomButton(0.5)),
+            this._button('logbook-btn fp-zoom-out', '–', () => this._zoomButton(2)),
+            this._button('logbook-btn fp-reset', 'Reset', () => this._reset()));
         const actions = this._el_('div', 'logbook-header-actions');
-        const close = this._button('btn-close logbook-close fp-close', '✕', () => this.hide());
-        actions.appendChild(close);
-        header.append(this._titleEl, actions);
+        this._addChartBtn = this._button('logbook-btn fp-add-chart', '+ Add chart', () => this._addChart());
+        // wireIsolatedTap cancels the browser's click after the touch: the page is gone by then, and the
+        // click would land on the page underneath (the logbook's own ✕ sits at the same spot and closes on click).
+        const close = this._el_('button', 'btn-close logbook-close fp-close', '✕');
+        close.type = 'button';
+        wireIsolatedTap(close, () => this.hide());
+        actions.append(this._addChartBtn, close);
+        header.append(this._toolsEl, this._titleEl, actions);
 
         this._listEl = this._el_('div', 'logbook-body fp-list');
         this._msgEl = this._el_('div', 'fp-msg-view');
@@ -169,15 +183,9 @@ class FlightPlots {
         this._msgEl.append(this._msgTextEl, this._msgBackEl);
 
         this._plotEl = this._el_('div', 'fp-plot');
-        const bar = this._el_('div', 'fp-toolbar');
-        bar.append(
-            this._button('logbook-btn fp-back', 'Back', () => this._backToList()),
-            this._button('logbook-btn fp-zoom-in', '+', () => this._zoomButton(0.5)),
-            this._button('logbook-btn fp-zoom-out', '–', () => this._zoomButton(2)),
-            this._button('logbook-btn fp-reset', 'Reset', () => this._reset()));
         this._readoutEl = this._el_('div', 'fp-readout');
         this._chartsEl = this._el_('div', 'fp-charts');
-        this._plotEl.append(bar, this._readoutEl, this._chartsEl);
+        this._plotEl.append(this._readoutEl, this._chartsEl);
         this._wireGestures(this._chartsEl);
 
         el.append(header, this._listEl, this._msgEl, this._plotEl);
@@ -189,6 +197,8 @@ class FlightPlots {
         this._listEl.style.display = view === 'list' ? '' : 'none';
         this._msgEl.style.display = view === 'message' ? '' : 'none';
         this._plotEl.style.display = view === 'plot' ? '' : 'none';
+        this._toolsEl.style.display = view === 'plot' ? '' : 'none';
+        this._addChartBtn.style.display = view === 'plot' ? '' : 'none';
         if (view !== 'plot') this._titleEl.textContent = 'Flight Data';
     }
 
@@ -239,7 +249,7 @@ class FlightPlots {
         let n = 0;
         for (const it of items) {
             const name = it && it.name;
-            if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name) || FlightPlots.TRAFFIC_RE.test(name)
+            if (typeof name !== 'string' || !FlightPlots.RECORDING_RE.test(name) || FlightPlots.TRAFFIC_RE.test(name)
                 || name === skip) continue;
             this._listed.set(name, it.size_bytes);
             n++;
@@ -282,8 +292,6 @@ class FlightPlots {
             this._blocks.push(block);
             this._chartsEl.appendChild(block);
         }
-        this._addChartBtn = this._button('logbook-btn fp-add-chart', '+ Add chart', () => this._addChart());
-        this._chartsEl.appendChild(this._addChartBtn);
         for (let i = 0; i < n; i++) this._makeChart(i);
         this._syncControls();
     }
@@ -315,7 +323,9 @@ class FlightPlots {
             const axis = this._el_('div', 'fp-axis fp-axis-' + side);
             axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
             for (const name of shown[side]) {
-                const chip = this._button('fp-chip', name, () => this._removeReading(i, side, name));
+                // right-axis chips are dashed like their lines: the chips are the chart's legend
+                const chip = this._button('fp-chip' + (side === 'right' ? ' fp-chip-right' : ''), name,
+                    () => this._removeReading(i, side, name));
                 // Inline hex on purpose: the chip must match its Chart.js line, and Chart.js can't
                 // read CSS variables (CLAUDE.md Chart.js colours). The colours are fixed, not file data.
                 chip.style.borderColor = FlightPlotsData.color(name);
@@ -389,13 +399,14 @@ class FlightPlots {
                 events: [],   // no Chart.js hover work per touch: FlyTab's pointer handlers do all input
                 responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'nearest', intersect: false },
-                plugins: { tooltip: { enabled: false }, legend: { display: true, labels: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } } },
+                plugins: { tooltip: { enabled: false }, legend: { display: false } },   // the coloured chips above the chart are its legend
                 scales: {
                     x: { type: 'linear', min: this._range.min, max: this._range.max,
                         afterBuildTicks: (scale) => {
                             scale.ticks = FlightPlotsData.timeTicks(scale.min, scale.max).map(value => ({ value }));
                         },
                         ticks: {
+                            display: i === this._layout.length - 1,   // one shared time axis: labels under the bottom chart only
                             font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR,
                             callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
                                 ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)

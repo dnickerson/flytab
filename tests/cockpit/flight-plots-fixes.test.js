@@ -15,6 +15,7 @@ import { readFileSync } from 'fs';
 
 const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn ${name};`)();
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
+globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const F = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
@@ -115,7 +116,7 @@ beforeEach(() => {
     const body = ['Zulu_Time,date,RPM,CHT 1,EGT 1', '15:00:00,2026-12-07,2400,350,1400', '15:00:02,2026-12-07,2410,351,1410',
         '14:00:00,2026-12-07,1,1,1', '15:00:04,2026-12-07,2420,352,1420'].join('\n');
     files = { 'a.csv': body };
-    list = [{ name: 'a.csv', size_bytes: 100, modified_ms: T0 }, { name: '20260424_1319Z_traffic.csv', size_bytes: 100, modified_ms: T0 }];
+    list = [{ name: '20261207_KLKR-KLKR.csv', size_bytes: 100, modified_ms: T0 }, { name: '20260424_1319Z_traffic.csv', size_bytes: 100, modified_ms: T0 }];
     globalThis.fetch = vi.fn(async (url) => {
         if (url.endsWith('/flights/list')) return ok(list);
         const name = decodeURIComponent(url.split('/flights/')[1]);
@@ -127,7 +128,7 @@ beforeEach(() => {
 describe('Flight Data page fixes', () => {
     it('traffic logs are not listed', async () => {
         await fp.show(); await flush();
-        expect(q('.fp-row-name').map((e) => e.textContent)).toEqual(['a.csv']);
+        expect(q('.fp-row-name').map((e) => e.textContent)).toEqual(['20261207_KLKR-KLKR.csv']);
     });
 
     it('Chart.js handles no events itself and its decimation is off', async () => {
@@ -191,5 +192,75 @@ describe('CSS and app wiring', () => {
     it('the page is started inside app._guard', () => {
         const app = readFileSync('web/app.js', 'utf8');
         expect(app).toMatch(/this\._guard\('Flight Data', \(\) => \{\s*this\.flightPlots = new FlightPlots\(\);\s*\}\)/);
+    });
+});
+
+// ---- tablet test 2026-12-10 (landscape 1385x866): compact layout, recording names only ----
+describe('compact landscape layout (Dana 2026-12-10)', () => {
+    it('lists only recordings (names starting with a date), not Engine ML logs', async () => {
+        list = [{ name: 'engineml_d15b2aa1.csv' }, { name: '20261022_KLKR-KORL.csv' }, { name: '20260319_1429Z.csv' }, { name: 'a.csv' }];
+        await fp.show(); await flush();
+        expect(q('.fp-row-name').map((e) => e.textContent)).toEqual(['20261022_KLKR-KORL.csv', '20260319_1429Z.csv']);
+    });
+
+    it('a logbook file name without a date still opens', async () => {
+        await fp.open('a.csv');
+        expect(fp._charts.length).toBeGreaterThan(0);
+    });
+
+    it('Back, zoom, Reset and + Add chart sit in the title bar, shown only with a plot', async () => {
+        await fp.show(); await flush();
+        const head = page().querySelector('.logbook-header');
+        for (const sel of ['.fp-back', '.fp-zoom-in', '.fp-zoom-out', '.fp-reset', '.fp-add-chart']) {
+            expect(head.querySelector(sel), sel).not.toBeNull();
+        }
+        const tools = head.querySelector('.fp-tools');
+        expect(tools.style.display).toBe('none');
+        await fp.open('a.csv');
+        expect(tools.style.display).toBe('');
+        expect(page().querySelector('.fp-toolbar')).toBeNull();
+    });
+
+    it('no Chart.js legend (the chips are the legend); right-axis chips are dashed', async () => {
+        await fp.open('a.csv');
+        expect(StubChart.instances[0].options.plugins.legend.display).toBe(false);
+        fp._addReading(0, 'right', 'RPM');
+        const right = q('.fp-block')[0].querySelector('.fp-axis-right .fp-chip');
+        expect(right.textContent).toBe('RPM');
+        expect(right.classList.contains('fp-chip-right')).toBe(true);
+        expect(q('.fp-block')[0].querySelector('.fp-axis-left .fp-chip').classList.contains('fp-chip-right')).toBe(false);
+    });
+
+    it('time labels only under the bottom chart, also after adding and removing charts', async () => {
+        await fp.open('a.csv');
+        const shown = () => fp._charts.map((c) => c.options.scales.x.ticks.display);
+        expect(shown()).toEqual([false, true]);
+        fp._addChart();
+        expect(shown()).toEqual([false, false, true]);
+        fp._removeChart(2);
+        expect(shown()).toEqual([false, true]);
+        fp._addReading(0, 'left', 'RPM');   // rebuilds chart 0 alone
+        expect(shown()).toEqual([false, true]);
+    });
+
+    it('CSS: dashed right-axis chips', () => {
+        expect(readFileSync('web/style.css', 'utf8')).toMatch(/\.fp-chip-right\s*\{[^}]*border-style:\s*dashed/);
+    });
+});
+
+describe('close button (tablet 2026-12-10)', () => {
+    it('✕ cancels the browser click, so it cannot also close the logbook underneath', () => {
+        fp._makeVisible();
+        const btn = page().querySelector('.fp-close');
+        const t = (type, x) => {
+            const e = new Event(type, { bubbles: true, cancelable: true });
+            Object.assign(e, { touches: type === 'touchstart' ? [{ clientX: x, clientY: 5 }] : [], changedTouches: [{ clientX: x, clientY: 5 }] });
+            btn.dispatchEvent(e);
+            return e;
+        };
+        t('touchstart', 10);
+        const end = t('touchend', 10);
+        expect(end.defaultPrevented).toBe(true);
+        expect(page().classList.contains('visible')).toBe(false);
     });
 });

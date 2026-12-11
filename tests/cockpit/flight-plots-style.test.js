@@ -50,9 +50,9 @@ describe('Flight Data CSS', () => {
         for (const sel of ['.fp-row-meta', '.fp-axis-label', '.fp-picker-group']) {
             expect(rule(sel)['font-size'], sel).toBe('var(--text-xs)');
         }
-        expect(rule('.fp-toolbar .logbook-btn')['font-size']).toBe('var(--text-sm)');
+        expect(rule('.fp-tools .logbook-btn')['font-size']).toBe('var(--text-sm)');
         expect(rule('.fp-add-chart')['font-size']).toBe('var(--text-sm)');
-        expect(rule('.fp-toolbar .fp-zoom-in, .fp-toolbar .fp-zoom-out')['font-size']).toBe('var(--text-xl)');
+        expect(rule('.fp-tools .fp-zoom-in, .fp-tools .fp-zoom-out')['font-size']).toBe('var(--text-xl)');
         for (const sel of ['.fp-row-name', '.fp-readout', '.fp-chip', '.fp-picker-row']) {
             expect(rule(sel)['font-size'], sel).toBe('var(--text-sm)');
         }
@@ -69,6 +69,7 @@ describe('Flight Data CSS', () => {
 
 const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn ${name};`)();
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
+globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
@@ -88,7 +89,7 @@ describe('Flight Data chart colours and text', () => {
         }
     });
 
-    it('ticks and legend are 14 px bold dark text; readout line is the accent', async () => {
+    it('ticks are 14 px bold dark text, no legend; readout line is the accent', async () => {
         const configs = [];
         globalThis.Chart = class { constructor(c, cfg) { configs.push(cfg); this.options = cfg.options; } update() {} destroy() {} };
         const header = 'Zulu_Time,date,CHT 1,EGT 1';
@@ -104,8 +105,7 @@ describe('Flight Data chart colours and text', () => {
             expect(o.scales[s].ticks.font, s).toMatchObject(TEXT);
             expect(o.scales[s].ticks.color, s).toBe('#1a1a2e');
         }
-        expect(o.plugins.legend.labels.font).toMatchObject(TEXT);
-        expect(o.plugins.legend.labels.color).toBe('#1a1a2e');
+        expect(o.plugins.legend.display).toBe(false);   // the chips are the legend (compact layout)
         expect(FlightPlots.READOUT_LINE_COLOR).toBe('#0066cc');
         expect(configs[0].data.datasets[0].borderWidth).toBeGreaterThanOrEqual(2);
     });

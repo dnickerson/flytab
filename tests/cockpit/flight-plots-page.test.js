@@ -7,6 +7,7 @@ import { readFileSync } from 'fs';
 
 const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn ${name};`)();
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
+globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const FlightRecorder = load('web/cockpit/flight-recorder.js', 'FlightRecorder');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
