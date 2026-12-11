@@ -12,6 +12,11 @@ class FlightPlots {
     static TAP_SLOP_PX = 10;
     /** Fixed y-axis width (px) on every chart, so stacked charts' time axes line up. */
     static Y_AXIS_WIDTH = 56;
+    /** Chart.js can't read CSS variables: --text-primary and --accent as hex (CLAUDE.md Chart.js table). */
+    static TEXT_COLOR = '#1a1a2e';
+    static READOUT_LINE_COLOR = '#0066cc';
+    /** Axis and legend text: the 14 px label size of the type scale, bold for sunlight. */
+    static AXIS_FONT = { size: 14, weight: 700 };
     /** Visible pages that hide the Leaflet controls while open (each restores them itself on close). */
     static CONTROL_HIDING_PAGES = '.logbook-page.visible, .config-editor-page.visible, .data-status-page.visible, .checklist-page.visible';
 
@@ -329,7 +334,7 @@ class FlightPlots {
             const pts = new Array(times.length);
             for (let k = 0; k < times.length; k++) pts[k] = { x: times[k], y: Number.isFinite(col[k]) ? col[k] : null };
             return {
-                label: name, data: pts, borderColor: FlightPlotsData.color(name), borderWidth: 1.5,
+                label: name, data: pts, borderColor: FlightPlotsData.color(name), borderWidth: 2,
                 pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: dashed ? [6, 4] : []
             };
         });
@@ -349,8 +354,8 @@ class FlightPlots {
                 if (!(x >= a.left && x <= a.right)) return;
                 const ctx = chart.ctx;
                 ctx.save();
-                ctx.strokeStyle = '#888';
-                ctx.lineWidth = 1;
+                ctx.strokeStyle = FlightPlots.READOUT_LINE_COLOR;
+                ctx.lineWidth = 2;
                 ctx.beginPath(); ctx.moveTo(x, a.top); ctx.lineTo(x, a.bottom); ctx.stroke();
                 ctx.restore();
             }
@@ -363,18 +368,21 @@ class FlightPlots {
                 animation: false, parsing: false, normalized: true, spanGaps: false,
                 responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'nearest', intersect: false },
-                plugins: { tooltip: { enabled: false }, decimation: { enabled: true, algorithm: 'min-max' }, legend: { display: true } },
+                plugins: { tooltip: { enabled: false }, decimation: { enabled: true, algorithm: 'min-max' }, legend: { display: true, labels: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } } },
                 scales: {
                     x: { type: 'linear', min: this._range.min, max: this._range.max,
                         afterBuildTicks: (scale) => {
                             scale.ticks = FlightPlotsData.timeTicks(scale.min, scale.max).map(value => ({ value }));
                         },
                         ticks: {
+                            font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR,
                             callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
                                 ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)
                         } },
-                    yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth },
-                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth }
+                    yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth,
+                        ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } },
+                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth,
+                        ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } }
                 }
             },
             plugins: [readoutPlugin]

@@ -225,8 +225,9 @@ class FlightPlotsData {
 
     static color(name) {
         const cyl = /^(?:EGT|CHT) ([1-4])$/.exec(name);
-        if (cyl) return ['#e6194b', '#3cb44b', '#4363d8', '#f58231'][cyl[1] - 1];
-        const pal = ['#911eb4', '#42d4f4', '#f032e6', '#bfef45', '#fabed4', '#469990', '#9a6324', '#800000'];
+        // Saturated darks, each >= 4.5:1 on the white chart (sunlight); light tints vanish outdoors.
+        if (cyl) return ['#c8102e', '#1a7f37', '#0050c8', '#b35900'][cyl[1] - 1];
+        const pal = ['#6a1b9a', '#00796b', '#ad1457', '#5d4037', '#37474f', '#283593', '#6b6b00', '#800000'];
         let h = 0;
         for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
         return pal[h % pal.length];

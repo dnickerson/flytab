@@ -53,8 +53,10 @@ describe('MORE menu and app', () => {
         expect(block).toMatch(/\bflightPlots: this\.flightPlots,/);
         expect(app.indexOf('this.flightPlots = new FlightPlots();')).toBeLessThan(start);
     });
-    it('version is v13.30', () => {
-        expect(readFileSync('web/app.js', 'utf8')).toContain("FLYTAB_VERSION = 'v13.30'");
+    it('version is at least v13.30 (the release that added Flight Data)', () => {
+        const m = /FLYTAB_VERSION = 'v(\d+)\.(\d+)'/.exec(readFileSync('web/app.js', 'utf8'));
+        expect(m).not.toBeNull();
+        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1330);   // build.sh's versionCode
     });
 });
 
