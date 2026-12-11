@@ -29,15 +29,31 @@ class FlightPlots {
 
     // ========== Public ==========
 
-    show() {
+    _setMapControlsVisible(visible) {
+        document.querySelectorAll('.leaflet-control-container')
+            .forEach(c => { c.style.display = visible ? '' : 'none'; });
+    }
+
+    _makeVisible() {
         this._el.classList.add('visible');
+        this._setMapControlsVisible(false);   // Leaflet controls (z-index 1000) would draw over the page
+    }
+
+    show() {
+        this._makeVisible();
+        this._token++;                         // drop a pending open()
+        this._closePicker();
+        this._destroyCharts();
+        this._data = null;
+        this._chartsEl.textContent = '';
         this._showView('list');
         return this._loadList();
     }
 
     async open(name) {
-        this._el.classList.add('visible');
+        this._makeVisible();
         const tok = ++this._token;
+        this._closePicker();
         this._destroyCharts();
         this._data = null;
         this._name = null;
@@ -98,6 +114,7 @@ class FlightPlots {
         this._name = null;
         this._chartsEl.textContent = '';
         this._el.classList.remove('visible');
+        this._setMapControlsVisible(true);
     }
 
     // ========== DOM ==========
@@ -216,7 +233,8 @@ class FlightPlots {
     _meta(it) {
         const parts = [];
         if (Number.isFinite(it.size_bytes)) parts.push((it.size_bytes / 1048576).toFixed(1) + ' MB');
-        if (Number.isFinite(it.modified_ms)) parts.push(new Date(it.modified_ms).toISOString().slice(0, 16).replace('T', ' ') + 'Z');
+        const d = Number.isFinite(it.modified_ms) ? new Date(it.modified_ms) : null;
+        if (d && Number.isFinite(d.getTime())) parts.push(d.toISOString().slice(0, 16).replace('T', ' ') + 'Z');
         return parts.join('  ');
     }
 
@@ -257,7 +275,9 @@ class FlightPlots {
         this._blocks[i] = block;
         this._charts[i] = null;
         this._makeChart(i);
+        this._syncControls();
         this._refreshPicker();
+        this._refreshReadout();
     }
 
     _syncControls() {
@@ -366,6 +386,7 @@ class FlightPlots {
         this._layout.push({ left: [], right: [] });
         this._save();
         this._renderAll();
+        this._refreshReadout();
     }
 
     _removeChart(i) {
@@ -374,6 +395,11 @@ class FlightPlots {
         this._save();
         this._closePicker();
         this._renderAll();
+        this._refreshReadout();
+    }
+
+    _refreshReadout() {
+        if (this._readoutT != null) this._setReadout(this._readoutT);
     }
 
     // ========== Picker ==========
@@ -397,7 +423,7 @@ class FlightPlots {
             if (!groups.has(g)) continue;
             body.appendChild(this._el_('div', 'fp-picker-group', g));
             for (const name of groups.get(g)) {
-                body.appendChild(this._button('fp-picker-row', name, () => this._addReading(this._picker.i, this._picker.side, name)));
+                body.appendChild(this._button('fp-picker-row', name, () => { if (this._picker && this._data) this._addReading(this._picker.i, this._picker.side, name); }));
             }
         }
         ov.append(head, body);
@@ -505,7 +531,9 @@ class FlightPlots {
                 const tap = g && !cancelled && !g.panning && !g.multi;
                 g = null;
                 const chart = getChart();
-                if (tap && chart && chart.scales && chart.scales.x) this._setReadout(chart.scales.x.getValueForPixel(e.clientX - left()));
+                const a = chart && chart.chartArea;
+                const inside = a && (() => { const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; return x >= a.left && x <= a.right && y >= a.top && y <= a.bottom; })();
+                if (tap && inside && chart.scales && chart.scales.x) this._setReadout(chart.scales.x.getValueForPixel(e.clientX - left()));
             } else if (g) {
                 const rest = [...ptrs.values()][0];
                 g.startX = g.lastX = rest.x; g.startY = rest.y; g.panning = false; g.multi = true;

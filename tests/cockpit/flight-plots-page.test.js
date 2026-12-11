@@ -201,7 +201,6 @@ describe('FlightPlots page', () => {
     it('untrusted text stays text', async () => {
         const evil = '<img src=x onerror=alert(1)>';
         files['20261207_KLKR-KLKR.csv'] = csv(HDR + ',' + evil, [{ ...row(0), [evil]: '5' }, { ...row(1), [evil]: '6' }]);
-        list = [{ name: '20261207_<b>.csv', size_bytes: 5, modified_ms: 1 }];
         await fp.open('20261207_KLKR-KLKR.csv');
         pickerAdd(0, 'left', evil);
         expect(page().querySelector('img')).toBeNull();
@@ -255,5 +254,110 @@ describe('FlightPlots page', () => {
         release(); await a;
         expect(StubChart.instances).toHaveLength(drawn);
         expect(page().querySelector('.fp-title').textContent).toContain('20261207_B');
+    });
+
+    it('remove-chart button is hidden when one chart is left, also after edits', async () => {
+        localStorage.flytab_plot_layout = JSON.stringify([{ left: ['CHT 1'], right: [] }]);
+        await fp.open('20261207_KLKR-KLKR.csv');
+        pickerAdd(0, 'left', 'RPM');
+        expect(q('.fp-remove-chart')[0].hidden).toBe(true);
+    });
+
+    it('hides Leaflet map controls while visible and restores them on hide', async () => {
+        document.body.insertAdjacentHTML('beforeend', '<div class="leaflet-control-container"></div>');
+        const lc = document.querySelector('.leaflet-control-container');
+        await fp.show();
+        expect(lc.style.display).toBe('none');
+        fp.hide();
+        expect(lc.style.display).toBe('');
+        await fp.open('20261207_KLKR-KLKR.csv');
+        expect(lc.style.display).toBe('none');
+        fp.hide();
+        expect(lc.style.display).toBe('');
+    });
+
+    it('readout text follows layout edits', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        fp._setReadout(fp._data.times[1]);
+        pickerAdd(0, 'left', 'RPM');
+        expect(page().querySelector('.fp-readout').textContent).toContain('RPM 2401');
+        click(q('.fp-chip').find((c) => c.textContent === 'RPM'));
+        expect(page().querySelector('.fp-readout').textContent).not.toContain('RPM');
+    });
+
+    it('open() with a bad name closes the picker', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        click(q('.fp-add-left')[0]);
+        const row_ = q('.fp-picker-row')[0];
+        await fp.open('../x.csv');
+        expect(page().querySelector('.fp-picker')).toBeNull();
+        expect(() => click(row_)).not.toThrow();
+    });
+
+    it('show() cancels a pending open and drops a plotted file', async () => {
+        let release;
+        const inner = fetchMock.getMockImplementation();
+        globalThis.fetch = vi.fn(async (url, o) => {
+            if (url.includes('20261207_KLKR-KLKR.csv')) await new Promise((r) => { release = r; });
+            return inner(url, o);
+        });
+        const a = fp.open('20261207_KLKR-KLKR.csv');
+        await flush();
+        await fp.show();
+        release(); await a; await flush();
+        expect(StubChart.instances).toHaveLength(0);
+        expect(fp._data).toBeNull();
+        expect(q('.fp-row')).toHaveLength(1);
+        expect(page().querySelector('.fp-plot').style.display).toBe('none');
+    });
+
+    it('show() after a plotted file destroys the charts', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        await fp.show();
+        expect(StubChart.instances.every((c) => c.destroyed)).toBe(true);
+        expect(fp._data).toBeNull();
+    });
+
+    it('a huge modified_ms does not break the list', async () => {
+        list = [{ name: '20261207_KLKR-KLKR.csv', size_bytes: 10, modified_ms: 1e20 }];
+        await fp.show(); await flush();
+        expect(q('.fp-row')).toHaveLength(1);
+    });
+
+    const ptr = (canvas, type, x, y, id = 1) => {
+        const e = new Event(type, { bubbles: true });
+        Object.assign(e, { pointerId: id, clientX: x, clientY: y });
+        canvas.dispatchEvent(e);
+    };
+    const giveScales = () => fp._charts.forEach((c) => {
+        c.scales = { x: { getValueForPixel: (px) => fp._bounds.min + px * 1000 } };
+        c.chartArea = { left: 10, right: 300, top: 20, bottom: 100 };
+    });
+
+    it('pan applies to all charts', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        click(q('.fp-add-chart')[0]);
+        click(q('.fp-zoom-in')[0]);
+        giveScales();
+        const before = fp._range.min;
+        const canvas = q('canvas')[0];
+        ptr(canvas, 'pointerdown', 100, 50);
+        ptr(canvas, 'pointermove', 80, 50);   // finger left 20 px -> range moves later
+        ptr(canvas, 'pointerup', 80, 50);
+        expect(fp._range.min).toBeGreaterThan(before);
+        fp._charts.forEach((c) => {
+            expect(c.options.scales.x.min).toBe(fp._range.min);
+            expect(c.options.scales.x.max).toBe(fp._range.max);
+        });
+    });
+
+    it('a tap sets the readout only inside the chart area', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        giveScales();
+        const canvas = q('canvas')[0];
+        ptr(canvas, 'pointerdown', 50, 5); ptr(canvas, 'pointerup', 50, 5);   // legend area
+        expect(fp._readoutT).toBeNull();
+        ptr(canvas, 'pointerdown', 50, 50); ptr(canvas, 'pointerup', 50, 50);
+        expect(fp._readoutT).not.toBeNull();
     });
 });
