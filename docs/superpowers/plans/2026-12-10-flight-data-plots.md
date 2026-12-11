@@ -17,6 +17,7 @@
 - File name must match `^[A-Za-z0-9_-]+\.csv$` before any fetch; fetch `http://localhost:9090/flights/<name>` with `encodeURIComponent(name)`.
 - Nothing loads until the page is opened; closing destroys every chart (`chart.destroy()`) and drops parsed data.
 - Touch targets ≥ `var(--touch-min, 56px)`.
+- **No limit on how many readings are plotted (Dana, 2026-12-10)**: the picker offers every plottable column, and an axis takes any number of them (a prototype elsewhere capped it at 8, which was not enough). No `MAX` on readings per axis or per chart.
 - Up to 4 charts. Default layout: chart 1 left `CHT 1..CHT 4`, chart 2 left `EGT 1..EGT 4`, right axes empty.
 - Selections persist in localStorage key `flytab_plot_layout`.
 - Smallest zoom span 30 000 ms; zoom buttons ×2 / ÷2.
@@ -121,6 +122,7 @@
 - [ ] **Step 1: Write the failing tests** (`describe('layout')`, `localStorage.clear()` before each):
   - nothing saved → `loadLayout()` deep-equals `DEFAULT_LAYOUT` and is not the same object.
   - `saveLayout([{left:['RPM'],right:['Fuel Flow']}])` then `loadLayout()` → that layout.
+  - a layout with 40 readings on one axis saves and loads unchanged (no cap).
   - **Review Focus 3**: `forFile(DEFAULT_LAYOUT, ['CHT 1','CHT 2','EGT 1'])` → `[{left:['CHT 1','CHT 2'],right:[]},{left:['EGT 1'],right:[]}]`.
   - invalid stored values each give the default: `'not json'`, `'{}'`, `'[]'`, five charts, `[{left:[1],right:[]}]`.
   - `group('CHT 3')` → `'Engine temps'`; `group('Oil Pressure')` → `'Pressures'`; `group('ml_score')` → `'ML'`; `group('GP 2')` → `'Other'`.
@@ -168,6 +170,7 @@ Behaviour:
   - **Review Focus 3**: saved layout `[{left:['ml_score'],right:[]}]`, file without `ml_score` → 1 chart, 0 datasets, no throw; layout in storage unchanged.
   - **Review Focus 5**: readout at a time where `EGT 1` is blank shows `EGT 1 —`.
   - `untrusted text stays text`: a column named `<img src=x onerror=alert(1)>` added via the picker → no `img` element in the page; chip `textContent` equals the name.
+  - `no limit on readings`: a real 46-column FlyTab header (`FlightRecorder.CSV_HEADER`) with 3 numeric rows; add every plottable reading to chart 0's left axis through the picker → chart 0 has `plottable.length` datasets (> 8, about 40), no picker row is disabled, and the readout lists every one of them.
   - `hide destroys charts and drops data`: after `hide()`, every instance has `destroyed === true` and `_data === null`.
 - [ ] **Step 2: Run** `npx vitest run tests/cockpit/flight-plots-page.test.js` — Expected: FAIL.
 - [ ] **Step 3: Implement `FlightPlots`** as described, styles in `web/style.css` (page reuses `.logbook-page`/`.logbook-header`; chart blocks share the remaining height equally).
