@@ -86,4 +86,51 @@ class FlightPlotsData {
         });
         return { times, columns, plottable };
     }
+
+    static MIN_SPAN_MS = 30000;
+
+    /** Range with span >= min(MIN_SPAN_MS, bounds span), <= bounds span, shifted inside bounds. */
+    static clamp(range, bounds) {
+        const bSpan = bounds.max - bounds.min;
+        const floor = Math.min(FlightPlotsData.MIN_SPAN_MS, bSpan);
+        let span = Number.isFinite(range.max - range.min) ? range.max - range.min : bSpan;
+        span = Math.min(Math.max(span, floor), bSpan);
+        let min = Number.isFinite(range.min) ? range.min : bounds.min;
+        min = Math.min(Math.max(min, bounds.min), bounds.max - span);
+        return { min, max: min + span };
+    }
+
+    /** Scale the span by factor (< 1 zooms in), keeping centerMs at the same fraction of the span. */
+    static zoom(range, factor, centerMs, bounds) {
+        const span = range.max - range.min;
+        const frac = span > 0 ? (centerMs - range.min) / span : 0.5;
+        const newSpan = span * factor;
+        const min = centerMs - frac * newSpan;
+        return FlightPlotsData.clamp({ min, max: min + newSpan }, bounds);
+    }
+
+    static pan(range, deltaMs, bounds) {
+        return FlightPlotsData.clamp({ min: range.min + deltaMs, max: range.max + deltaMs }, bounds);
+    }
+
+    /** Index of the time nearest ms (ties go to the earlier); -1 for empty times. */
+    static indexAt(times, ms) {
+        if (!times.length) return -1;
+        let lo = 0, hi = times.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (times[mid] < ms) lo = mid + 1; else hi = mid;
+        }
+        if (lo > 0 && ms - times[lo - 1] <= times[lo] - ms) return lo - 1;
+        return lo;
+    }
+
+    static formatValue(v) {
+        return Number.isNaN(v) ? '\u2014' : String(Math.round(v * 100) / 100);
+    }
+
+    /** HH:MM:SS UTC. */
+    static formatZulu(ms) {
+        return new Date(ms).toISOString().slice(11, 19);
+    }
 }

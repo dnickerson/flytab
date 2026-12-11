@@ -147,3 +147,57 @@ describe('parseCsv', () => {
         expect(FlightPlotsData.NON_PLOTTABLE).toEqual(['Zulu_Time', 'date', 'time_z', 'Operating_Condition', 'ml_phase', 'event']);
     });
 });
+
+describe('range', () => {
+    const B = { min: 0, max: 3600000 };
+
+    it('zoom keeps the centre at the same fraction of the span', () => {
+        expect(FlightPlotsData.zoom({ ...B }, 0.5, 1800000, B)).toEqual({ min: 900000, max: 2700000 });
+        expect(FlightPlotsData.zoom({ ...B }, 0.5, 0, B)).toEqual({ min: 0, max: 1800000 });
+    });
+
+    it('zoom in stops at MIN_SPAN_MS; zoom out never exceeds bounds', () => {
+        expect(FlightPlotsData.MIN_SPAN_MS).toBe(30000);
+        const b = { min: 0, max: 40000 };
+        const r = FlightPlotsData.zoom({ ...b }, 0.5, 20000, b);
+        expect(r.max - r.min).toBe(30000);
+        expect(r.min).toBeGreaterThanOrEqual(0);
+        expect(r.max).toBeLessThanOrEqual(40000);
+        expect(FlightPlotsData.zoom({ ...B }, 2, 1800000, B)).toEqual(B);
+    });
+
+    it('pan shifts and clamps inside bounds', () => {
+        expect(FlightPlotsData.pan({ min: 0, max: 600000 }, -100000, B)).toEqual({ min: 0, max: 600000 });
+        expect(FlightPlotsData.pan({ min: 0, max: 600000 }, 3500000, B)).toEqual({ min: 3000000, max: 3600000 });
+        expect(FlightPlotsData.pan({ min: 0, max: 600000 }, 100000, B)).toEqual({ min: 100000, max: 700000 });
+    });
+
+    it('a flight shorter than 30 s, or one row, is always the whole flight', () => {
+        const b = { min: 0, max: 10000 };
+        expect(FlightPlotsData.zoom({ ...b }, 0.5, 5000, b)).toEqual(b);
+        expect(FlightPlotsData.zoom({ ...b }, 2, 5000, b)).toEqual(b);
+        expect(FlightPlotsData.pan({ ...b }, 4000, b)).toEqual(b);
+        const one = { min: 5, max: 5 };
+        expect(FlightPlotsData.zoom({ ...one }, 0.5, 5, one)).toEqual(one);
+        expect(FlightPlotsData.pan({ ...one }, 100, one)).toEqual(one);
+    });
+
+    it('indexAt returns the nearest index, -1 for empty', () => {
+        const t = [0, 1000, 2000];
+        expect(FlightPlotsData.indexAt(t, 1400)).toBe(1);
+        expect(FlightPlotsData.indexAt(t, 1600)).toBe(2);
+        expect(FlightPlotsData.indexAt(t, -50)).toBe(0);
+        expect(FlightPlotsData.indexAt(t, 99999)).toBe(2);
+        expect(FlightPlotsData.indexAt([], 5)).toBe(-1);
+    });
+
+    it('formatValue shows a dash for gaps, zero as 0, 2 decimals max', () => {
+        expect(FlightPlotsData.formatValue(NaN)).toBe('—');
+        expect(FlightPlotsData.formatValue(0)).toBe('0');
+        expect(FlightPlotsData.formatValue(1234.567)).toBe('1234.57');
+    });
+
+    it('formatZulu gives HH:MM:SS UTC', () => {
+        expect(FlightPlotsData.formatZulu(Date.UTC(2026, 11, 7, 21, 4, 22))).toBe('21:04:22');
+    });
+});
