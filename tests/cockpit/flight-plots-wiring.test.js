@@ -45,6 +45,14 @@ describe('MORE menu and app', () => {
         expect(app).toContain('this.flightPlots = null;');
         expect(app).toContain("if (typeof FlightPlots !== 'undefined') this.flightPlots = new FlightPlots();");
     });
+    it('app hands flightPlots to the TabBar, after creating it (MORE reads c.flightPlots)', () => {
+        const app = readFileSync('web/app.js', 'utf8');
+        const start = app.indexOf('new TabBar({');
+        expect(start).toBeGreaterThan(-1);
+        const block = app.slice(start, app.indexOf('});', start));
+        expect(block).toMatch(/\bflightPlots: this\.flightPlots,/);
+        expect(app.indexOf('this.flightPlots = new FlightPlots();')).toBeLessThan(start);
+    });
     it('version is v13.30', () => {
         expect(readFileSync('web/app.js', 'utf8')).toContain("FLYTAB_VERSION = 'v13.30'");
     });

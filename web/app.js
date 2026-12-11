@@ -1299,6 +1299,7 @@ class FlyTabApp {
                 radarLoop: this.radarLoop,
                 radarPage: this.radarPage,
                 flightUpload: this.flightUpload,
+                flightPlots: this.flightPlots,
                 routeTable: this.routeTable,
                 layerPanel: this.layerPanel,
                 everywhereSearch: this.everywhereSearch,
