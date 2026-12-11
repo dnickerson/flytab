@@ -387,6 +387,7 @@ Opens a right-side drawer with infrequently used actions, organized in three sec
 | **Logbook** | View and edit flight log entries |
 | **Documents** | Library of imported and bundled reference PDFs (POHs, checklists, chart legends) with full-text search |
 | **Flight Upload** | Sync flight logs to the cloud |
+| **Flight Data** | Chart the engine readings of a recorded flight (see *Flight Data*) |
 | **User Manual** | This document |
 
 **Admin**
@@ -953,6 +954,14 @@ Recording stops automatically 60 seconds after engine shutdown (RPM ≤ 100). If
 **Stratux at home (diagnosing a problem):** to use a Stratux on the home WiFi (for example the backup unit), open **MORE → Configuration → Stratux**, check **Use the home Stratux (until FlyTab restarts)** and tap **SAVE CONFIGURATION**. Both Stratux addresses must be an IP address or host name (optionally with :port); anything else is refused with a message and nothing is saved. FlyTab connects to the **Home Stratux IP** (prefilled `192.168.1.212`) instead of the **Stratux IP**, and an amber **HOME STX** badge shows in the status bar. It is off again every time FlyTab starts, so the in-flight Stratux IP (`192.168.10.1`) is always the default. If it is left on and the home Stratux itself sends nothing for 15 seconds while the Stratux IP answers (in the aircraft — even with GPS and traffic arriving), FlyTab switches to the Stratux IP and the badge reads **HOME STX OFF → 10.1**. A Stratux at home can report 80–300 kt standing still, which used to start "flights" in the logbook: with **Don't record on the home Stratux** (on), no flight recording, weather log or logbook entry is made while **Use the home Stratux** is on and FlyTab is connected to the Home Stratux IP, and the diagnostic log says *"Not recording: connected to the home Stratux"*. An engine running (fresh RPM 500 or more) is always recorded.
 
 **Oil tab** (Logbook → **Oil**): oil changes and oil added. Tap **+ OIL** to log one. The tablet keeps the whole oil log, so the tab shows it offline and in flight. With internet, opening the tab sends what you logged on the tablet to flywhere.app and brings down what was entered there; an entry you delete on the tablet is deleted on flywhere.app at the next update. Nothing on the tablet is removed by an update: an entry deleted on flywhere.app stays on the tablet until you delete it there too (**DEL**). When the log could not be updated, an amber line above it says why (*Offline*, or the error) and when it was last updated, and how many entries have not been sent yet. An entry made on the tablet before v13.25 that is identical in every field to one on flywhere.app (typed on both) is shown once and not sent again; one that differs in any detail is sent, so you may see both and can delete the one you don't want. (Until flywhere.app was fixed in November 2026 the tablet could not reach its oil log at all: the tab showed only entries made on the tablet, and they never reached flywhere.app.)
+
+### Flight Data
+
+**MORE → Flight Data** lists the recorded flights on the tablet. Tap one to chart its engine readings; nothing is read until you open a flight, and closing the page drops it. You can also open the flight of a logbook entry: edit the entry and tap **PLOT ENGINE DATA** (shown only when the entry has a recording file). The flight still being recorded is not in the list; open it after it ends.
+
+Up to 4 charts are stacked on the page. Each has a left and a right axis, and each axis takes any readings you pick (for example CHT and EGT on the left, RPM on the right). The first chart starts with CHT 1-4 and the second with EGT 1-4. A reading the file doesn't have (an older recording) is skipped. The time scale is Zulu. Zoom with the **+** and **-** buttons (the smallest span is 30 seconds), drag to pan, and **Reset** shows the whole flight. All charts share the same zoom. Tap a chart to read every plotted value at that moment; a reading that was blank at that second shows **—**.
+
+Zeros are drawn as recorded (an RPM of 0 is a point on the line). Only blank or non-numeric cells leave a gap. Your chart and reading selections are remembered for the next time you open the page.
 
 ### Weather Recording
 

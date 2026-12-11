@@ -208,6 +208,7 @@ class TabBar {
                 if (c.flightUpload?.show) c.flightUpload.show();
                 this._closeMoreDrawer();
             }},
+            { icon: '📈', label: 'Flight Data', action: () => { if (c.flightPlots?.show) c.flightPlots.show(); this._closeMoreDrawer(); } },
             { icon: '📖', label: 'User Manual', action: () => {
                 this._closeMoreDrawer();
                 this._showManual();

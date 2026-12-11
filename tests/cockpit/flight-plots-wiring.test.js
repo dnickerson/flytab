@@ -1,0 +1,74 @@
+/**
+ * Flight Data page wiring: script order in index.html, the MORE item, the
+ * logbook's PLOT ENGINE DATA button (edit form only, valid csvFilename only),
+ * and the app version.
+ */
+import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'fs';
+
+global.DiagLog = { log: vi.fn() };
+global.CockpitConfig = { aircraft: () => 'N194JT' };
+global.wireTap = (el, fn) => el.addEventListener('click', fn);
+const src = readFileSync('web/cockpit/logbook.js', 'utf8');
+const Logbook = new Function(src + '\nreturn Logbook;')();
+
+function formFor(entry) {
+    const lb = Object.create(Logbook.prototype);
+    lb._el = document.createElement('div');
+    lb._defaultConditions = 'VFR';
+    lb._showForm(entry);
+    return lb._el.querySelector('#logbookForm');
+}
+const plotBtn = (form) => [...form.querySelectorAll('.lb-form-actions button')].find(b => b.textContent === 'PLOT ENGINE DATA');
+
+describe('index.html script order', () => {
+    it('loads flight-plots-data.js before flight-plots.js, after chart.min.js', () => {
+        const html = readFileSync('web/index.html', 'utf8');
+        const chart = html.indexOf('./lib/chart.min.js');
+        const data = html.indexOf('./cockpit/flight-plots-data.js');
+        const page = html.indexOf('./cockpit/flight-plots.js');
+        expect(chart).toBeGreaterThan(-1);
+        expect(data).toBeGreaterThan(chart);
+        expect(page).toBeGreaterThan(data);
+    });
+});
+
+describe('MORE menu and app', () => {
+    it('has a Flight Data item that calls flightPlots.show()', () => {
+        const tb = readFileSync('web/cockpit/tab-bar.js', 'utf8');
+        expect(tb).toContain("label: 'Flight Data'");
+        expect(tb).toContain('c.flightPlots?.show');
+        expect(tb).toContain('c.flightPlots.show()');
+    });
+    it('app creates FlightPlots and exposes it as this.flightPlots', () => {
+        const app = readFileSync('web/app.js', 'utf8');
+        expect(app).toContain('this.flightPlots = null;');
+        expect(app).toContain("if (typeof FlightPlots !== 'undefined') this.flightPlots = new FlightPlots();");
+    });
+    it('version is v13.30', () => {
+        expect(readFileSync('web/app.js', 'utf8')).toContain("FLYTAB_VERSION = 'v13.30'");
+    });
+});
+
+describe('logbook PLOT ENGINE DATA button', () => {
+    it('shows for an edited entry with a valid csvFilename and opens that file', () => {
+        const open = vi.fn();
+        window.app = { flightPlots: { open } };
+        const form = formFor({ id: 1, csvFilename: '20261207_KLKR-KLKR.csv' });
+        const btn = plotBtn(form);
+        expect(btn).toBeTruthy();
+        btn.click();
+        expect(open).toHaveBeenCalledWith('20261207_KLKR-KLKR.csv');
+    });
+    it.each(['../x.csv', 'a/b.csv', '', undefined, 'x.csv"><img>'])('is absent for csvFilename %j', (name) => {
+        expect(plotBtn(formFor({ id: 1, csvFilename: name }))).toBeUndefined();
+    });
+    it('is absent on a new-entry form', () => {
+        expect(plotBtn(formFor(null))).toBeUndefined();
+    });
+    it('does not throw when the app has no flightPlots', () => {
+        window.app = {};
+        const btn = plotBtn(formFor({ id: 1, csvFilename: 'a.csv' }));
+        expect(() => btn.click()).not.toThrow();
+    });
+});
