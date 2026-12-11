@@ -113,6 +113,34 @@ describe('parseCsv', () => {
         expect(r.plottable).toEqual([name]);
     });
 
+    it('a column named __proto__ is data, not the prototype', () => {
+        const r = FlightPlotsData.parseCsv(csv('Zulu_Time,date,RPM,__proto__',
+            '3:23:05 PM,2026-11-14,770,5',
+            '3:23:06 PM,2026-11-14,780,6'));
+        expect(Object.keys(r.columns)).toEqual(['RPM', '__proto__']);
+        expect(Object.getPrototypeOf(r.columns)).toBeNull();
+        expect(r.columns['__proto__']).toBeInstanceOf(Float64Array);
+        expect(Array.from(r.columns['__proto__'])).toEqual([5, 6]);
+        expect(r.plottable).toEqual(['RPM', '__proto__']);
+    });
+
+    it('duplicate header names: the first occurrence wins', () => {
+        const r = FlightPlotsData.parseCsv(csv('Zulu_Time,date,RPM,EGT 1,RPM',
+            '3:23:05 PM,2026-11-14,770,1000,111',
+            '3:23:06 PM,2026-11-14,780,1001,222'));
+        expect(Object.keys(r.columns)).toEqual(['RPM', 'EGT 1']);
+        expect(Array.from(r.columns.RPM)).toEqual([770, 780]);
+        expect(r.plottable).toEqual(['RPM', 'EGT 1']);
+    });
+
+    it('a forward jump of more than 12 h steps back a day', () => {
+        const r = FlightPlotsData.parseCsv(csv(H,
+            '12:00:00 AM,2026-12-07,2300,1400',
+            '11:59:59 PM,2026-12-07,2300,1400'));
+        expect(r.times[0]).toBe(Date.UTC(2026, 11, 7, 0, 0, 0));
+        expect(r.times[1]).toBe(Date.UTC(2026, 11, 6, 23, 59, 59));
+    });
+
     it('limits', () => {
         expect(FlightPlotsData.MAX_BYTES).toBe(20 * 1024 * 1024);
         expect(FlightPlotsData.MAX_ROWS).toBe(100000);

@@ -41,7 +41,12 @@ class FlightPlotsData {
         const header = lines[0].split(',');
         const iTime = header.indexOf('Zulu_Time'), iDate = header.indexOf('date');
         const numeric = [];
-        header.forEach((name, i) => { if (!FlightPlotsData.NON_PLOTTABLE.includes(name)) numeric.push(i); });
+        const names = new Set();   // a repeated header name: the first column wins
+        header.forEach((name, i) => {
+            if (FlightPlotsData.NON_PLOTTABLE.includes(name) || names.has(name)) return;
+            names.add(name);
+            numeric.push(i);
+        });
 
         const times = [];
         const cells = numeric.map(() => []);
@@ -72,7 +77,7 @@ class FlightPlotsData {
         }
         if (!times.length) throw new Error('no data');
 
-        const columns = {};
+        const columns = Object.create(null);   // keys are untrusted header text
         const plottable = [];
         numeric.forEach((idx, k) => {
             const arr = Float64Array.from(cells[k]);
