@@ -8,10 +8,9 @@
 class FlightPlots {
     static BASE_URL = 'http://localhost:9090/flights/';
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
-    /** Recordings are named YYYYMMDD_HHMMZ.csv / YYYYMMDD_ROUTE.csv; the folder also holds Engine ML
-     *  score logs (engineml_*.csv) and, from older builds, ADS-B traffic logs (*_traffic.csv). */
-    static RECORDING_RE = /^\d{8}_[A-Za-z0-9_-]+\.csv$/;
-    static TRAFFIC_RE = /_traffic\.csv$/i;
+    /** Aliases: the patterns live on FlightPlotsData (loaded first) so FlightNormalCache shares them. */
+    static RECORDING_RE = FlightPlotsData.RECORDING_RE;
+    static TRAFFIC_RE = FlightPlotsData.TRAFFIC_RE;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
     /** Fixed y-axis width (px) on every chart, so stacked charts' time axes line up. */

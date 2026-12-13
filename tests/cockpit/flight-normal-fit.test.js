@@ -240,6 +240,18 @@ describe('sums and fit', () => {
         expect(N.fit([N.sumsOf(r160, r160.q)])).not.toBeNull();
     });
 
+    it('a non-finite value in any summed array returns null', () => {
+        for (const field of ['xtx', 'xty', 'sx', 'sy', 'syy']) {
+            for (const bad of [NaN, Infinity]) {
+                const d = synth(400, B);
+                const s = N.sumsOf(d, d.q);
+                expect(N.fit([s])).not.toBeNull();
+                s[field][3] = bad;
+                expect(N.fit([s])).toBeNull();
+            }
+        }
+    });
+
     it('an empty sums list returns null', () => {
         expect(N.fit([])).toBeNull();
     });

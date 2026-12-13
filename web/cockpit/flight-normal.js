@@ -226,6 +226,10 @@ class FlightNormal {
         const s = sumsList.reduce((acc, x) => FlightNormal.addSums(acc, x), FlightNormal.emptySums());
         const n = s.n;
         if (!(n >= 160)) return null;
+        // a non-finite sum (a corrupt cached record) would give a NaN model
+        for (const arr of [s.xtx, s.xty, s.sx, s.sy, s.syy]) {
+            for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) return null;
+        }
 
         const P = NT - 1;                         // terms 1..15
         const mx = new Float64Array(NT), my = new Float64Array(NO);

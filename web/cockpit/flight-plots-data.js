@@ -6,6 +6,10 @@
  */
 class FlightPlotsData {
     static MAX_BYTES = 20 * 1024 * 1024;
+    /** Recordings are named YYYYMMDD_HHMMZ.csv / YYYYMMDD_ROUTE.csv; the folder also holds Engine ML
+     *  score logs (engineml_*.csv) and, from older builds, ADS-B traffic logs (*_traffic.csv). */
+    static RECORDING_RE = /^\d{8}_[A-Za-z0-9_-]+\.csv$/;
+    static TRAFFIC_RE = /_traffic\.csv$/i;
     static MAX_ROWS = 100000;
     static NON_PLOTTABLE = ['Zulu_Time', 'date', 'time_z', 'Operating_Condition', 'ml_phase', 'event'];
 

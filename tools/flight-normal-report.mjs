@@ -14,25 +14,13 @@ const load = (file, name) => new Function(readFileSync(join(root, file), 'utf8')
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const FlightNormal = globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
 globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
-const FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
+const FlightAttention = globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
+// dedupe and model need no IndexedDB, only the class definitions
+const { FlightNormalCache } = new Function(readFileSync(join(root, 'web/cockpit/flight-normal-store.js'), 'utf8') + '\nreturn { FlightNormalCache };')();
+const NAMED = FlightNormalCache.ROUTE_RE;
 
 const dir = process.argv[2];
 if (!dir) { console.error('usage: node tools/flight-normal-report.mjs <dir> [out.md]'); process.exit(2); }
-
-// TODO(Task 6): replace with FlightNormalCache.dedupe once it exists (same rule).
-const NAMED = /^(\d{8})_([A-Z0-9]+)-([A-Z0-9]+)(?:_(\d+))?\.csv$/;
-function dedupe(files) {   // files: [{ name, size, firstMs, lastMs }]
-    const byKey = new Map();
-    for (const f of files) {
-        const key = `${f.size}|${f.firstMs}|${f.lastMs}`;
-        const cur = byKey.get(key);
-        if (!cur) { byKey.set(key, f); continue; }
-        const a = NAMED.test(cur.name), b = NAMED.test(f.name);
-        if (b && !a) byKey.set(key, f);
-        else if (a === b && f.name < cur.name) byKey.set(key, f);
-    }
-    return [...byKey.values()].sort((x, y) => x.firstMs - y.firstMs);
-}
 
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
 const num = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : 'n/a');
@@ -43,9 +31,9 @@ for (const name of readdirSync(dir).filter((n) => n.endsWith('.csv')).sort()) {
     let data;
     try { data = FlightPlotsData.parseCsv(readFileSync(path, 'utf8')); } catch (e) { skipped.push(`${name}: ${e.message}`); continue; }
     const sum = FlightNormal.summarize(data);
-    infos.push({ name, size: statSync(path).size, firstMs: sum.firstMs, lastMs: sum.lastMs, sum });
+    infos.push({ name, size: statSync(path).size, firstMs: sum.firstMs, lastMs: sum.lastMs, error: null, sum });
 }
-const uniq = dedupe(infos);
+const uniq = FlightNormalCache.dedupe(infos).keep;
 const fl = uniq.filter((f) => f.sum.airborne && f.sum.sums.n > 0);
 
 let sumsAll = FlightNormal.emptySums();
