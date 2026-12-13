@@ -1,0 +1,114 @@
+/**
+ * FlightAttention: mark rules on 60 s series (pure, no DOM).
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'fs';
+
+const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn ${name};`)();
+globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
+globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
+const A = load('web/cockpit/flight-attention.js', 'FlightAttention');
+
+const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
+const LIMITS = { egtCaution: 1500, egtDanger: 1650, chtCaution: 380, chtDanger: 435, oilTempCaution: 220,
+    oilTempDanger: 245, oilPressLow: 25, oilPressCautionLow: 55, oilPressCautionHigh: 95, oilPressDanger: 100 };
+
+/** Model whose prediction is 0 for every output (B = 0), so residual = ybar. */
+function zeroModel(sd60 = 5) {
+    return { B: new Float64Array(128), sd: new Float64Array(8).fill(5), n: 1000, id: 1, sd60: new Float64Array(8).fill(sd60) };
+}
+/** n 1 s rows; fn(i, ybar, row) may edit ybar (8), oilT, oilP. */
+function series(n, fn) {
+    const s = { t: new Float64Array(n), xbar: new Float32Array(n * 16), ybar: new Float32Array(n * 8),
+        oilT: new Float32Array(n).fill(200), oilP: new Float32Array(n).fill(70) };
+    for (let i = 0; i < n; i++) { s.t[i] = T0 + i * 1000; if (fn) fn(i, s.ybar.subarray(i * 8, i * 8 + 8), s); }
+    return s;
+}
+
+describe('FlightAttention.runs', () => {
+    const t = (n) => Float64Array.from({ length: n }, (_, i) => T0 + i * 1000);
+    it('holds: 119 s over -> none, 120 s -> one', () => {
+        expect(A.runs(t(200), (i) => i >= 10 && i <= 129)).toEqual([]);          // 119 s
+        expect(A.runs(t(200), (i) => i >= 10 && i <= 130)).toEqual([{ startMs: T0 + 10000, endMs: T0 + 130000 }]);
+    });
+    it('merges runs <= 60 s apart, not 70 s apart', () => {
+        const pass = (gap) => (i) => (i >= 0 && i <= 130) || (i >= 130 + gap && i <= 260 + gap);
+        expect(A.runs(t(500), pass(50))).toHaveLength(1);
+        expect(A.runs(t(500), pass(70))).toHaveLength(2);
+    });
+    it('a step over MAX_STEP_MS breaks a run; a gap over the merge gap keeps the halves apart', () => {
+        const step = (extra) => Float64Array.from({ length: 400 }, (_, i) => T0 + i * 1000 + (i >= 130 ? extra : 0));
+        // 100 s unseen gap -> two runs
+        expect(A.runs(step(99000), () => true)).toEqual([{ startMs: T0, endMs: T0 + 129000 }, { startMs: T0 + 130000 + 99000, endMs: T0 + 399000 + 99000 }]);
+        // 31 s step: broken, but the halves are within the 60 s merge gap, so they rejoin as one mark
+        expect(A.runs(step(30000), () => true)).toEqual([{ startMs: T0, endMs: T0 + 399000 + 30000 }]);
+        // a 80 s half on its own is too short to hold
+        expect(A.runs(step(30000), (i) => i < 130 && i >= 50)).toEqual([]);
+    });
+});
+
+describe('FlightAttention.marks', () => {
+    it('all four EGTs +80 together -> no mark', () => {
+        const s = series(200, (i, y) => { for (let k = 4; k < 8; k++) y[k] = 80; });
+        expect(A.marks(zeroModel(5), s, LIMITS)).toEqual([]);
+    });
+    it('EGT 3 alone +80 -> off and pull', () => {
+        const s = series(200, (i, y) => { y[6] = 80; });
+        const m = A.marks(zeroModel(5), s, LIMITS);
+        expect(m.map((x) => x.kind).sort()).toEqual(['off', 'pull']);
+        const pull = m.find((x) => x.kind === 'pull');
+        expect(pull.reading).toBe('EGT 3');
+        expect(pull.text).toBe('EGT 3 80° above the others');
+        expect(m.find((x) => x.kind === 'off').text).toBe('EGT 3 +80° vs normal');
+    });
+    it('EGT 3 +40 alone is below the 50 pull limit, so not off', () => {
+        const s = series(200, (i, y) => { y[6] = 40; });
+        expect(A.marks(zeroModel(5), s, LIMITS)).toEqual([]);
+    });
+    it('CHT 2 +25 with sd60 8 -> off', () => {
+        const s = series(200, (i, y) => { y[1] = 25; });
+        const m = A.marks(zeroModel(8), s, LIMITS);
+        expect(m.find((x) => x.kind === 'off')).toMatchObject({ reading: 'CHT 2', level: null, peak: 25, text: 'CHT 2 +25° vs normal' });
+        expect(m.find((x) => x.kind === 'pull').text).toBe('CHT 2 25° above the others');
+    });
+    it('CHT pull text below', () => {
+        const s = series(200, (i, y) => { y[2] = -18; });
+        const m = A.marks(zeroModel(100), s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0].text).toBe('CHT 3 18° below the others');
+    });
+    it('oil pressure 96 for 130 s -> caution', () => {
+        const s = series(300, (i, y, ss) => { if (i >= 50 && i <= 180) ss.oilP[i] = 96; });
+        const m = A.marks(null, s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0]).toMatchObject({ kind: 'limit', level: 'caution', text: 'Oil pressure caution', peak: 96 });
+    });
+    it('CHT 1 at 440 -> danger, not also caution', () => {
+        const s = series(300, (i, y) => { y[0] = i < 60 ? 390 : 440; });
+        const m = A.marks(null, s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0]).toMatchObject({ level: 'danger', text: 'CHT 1 danger', peak: 440, startMs: T0, endMs: T0 + 299000 });
+    });
+    it('null model -> limit marks only; sorted by start', () => {
+        const s = series(300, (i, y, ss) => { y[6] = 90; if (i >= 100) ss.oilT[i] = 250; });
+        const m = A.marks(null, s, LIMITS);
+        expect(m.map((x) => x.text)).toEqual(['Oil temp danger']);
+    });
+    it('marks sorted by startMs', () => {
+        const s = series(400, (i, y, ss) => { if (i >= 200) y[0] = 30; if (i < 150) ss.oilT[i] = 230; });
+        const m = A.marks(zeroModel(5), s, LIMITS);
+        expect(m.map((x) => x.startMs)).toEqual([...m.map((x) => x.startMs)].sort((a, b) => a - b));
+        expect(m.length).toBeGreaterThan(1);
+    });
+    it('hostile reading name is plain data in text', () => {
+        const txt = A.textFor({ kind: 'limit', reading: '<img onerror=x>', level: 'danger' });
+        expect(txt).toBe('<img onerror=x> danger');
+    });
+});
+
+describe('FlightAttention.events', () => {
+    it('skips blanks', () => {
+        const t = [T0, T0 + 1000, T0 + 2000, T0 + 3000];
+        expect(A.events(t, ['', 'run-up', '  ', undefined])).toEqual([{ t: T0 + 1000, text: 'run-up' }]);
+    });
+});
