@@ -85,7 +85,7 @@ match the cockpit instrument fonts **(Dana, 2026-12-10)**.
 - Model: ordinary least squares with an intercept (16 terms: the intercept, the 6 + 3 averages and the 6 squares; corrected from "17" on 2026-12-13, the list always had 16). The outputs fitted are the **raw**
   CHT/EGT readings of each row (not averaged).
 - **Trailing averages** need at least half their window: at least 30 rows in the last 60 s and 150 in
-  the last 300 s (one row per second). Otherwise the row doesn't qualify. Averages never span files.
+  the last 300 s at one row per second; for 0.5 Hz recordings (before late November 2026) half the window is 15 and 75 rows: the count is half the window divided by the file's median row step (ruling R7, 2026-12-13). Otherwise the row doesn't qualify. Averages never span files.
 - **Qualifying rows:** first row per `Zulu_Time` second (as `FlightPlotsData.parseCsv` already keeps);
   `speed_kts` > 70, `RPM` > 1800; every input and the output finite; inputs averaged only over rows of
   the same file.
@@ -103,7 +103,9 @@ Keying the radio raises the MP reading 2–4 inHg for 4–6 s while RPM, fuel fl
 - The raw MP plot is not changed.
 - **GPS altitude glitches (call):** a one-sample drop of `altitude_ft` to near 0 (seen in
   `20261022_KLKR-KORL` near 14:07Z, 8,000 ft → 0 → 8,000 ft) is treated as a gap before averaging.
-  Rule: a change of > 2,000 ft from the previous row that reverses within 4 s.
+  Rule: a change of > 2,000 ft from the previous row that reverses within 4 s. **Revised 2026-12-13 (ruling R8):** the real
+  glitch lasts 8 s and reads speed ≈ 0 too, so the window is 15 s and both altitude and speed are treated as gaps in those rows.
+  `MP` and `Fuel Flow` readings of 0 are missing values (ruling R9).
 
 ### Which flights (Dana + call)
 

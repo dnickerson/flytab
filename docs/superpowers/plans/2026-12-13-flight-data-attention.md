@@ -75,13 +75,15 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
   - `FlightNormal.OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']`
   - `FlightNormal.N_TERMS = 16`, `FlightNormal.N_OUT = 8`, `FlightNormal.FEATURE_VERSION = 1`
   - `FlightNormal.filterRadioMp(times, mp, rpm, ff) → Float64Array` (new array; the input is not changed)
-  - `FlightNormal.filterAltGlitch(times, alt) → Float64Array` (glitch rows become NaN)
+  - `FlightNormal.gpsGlitchMask(times, alt) → Uint8Array(n)` (1 = GPS glitch row; ruling R8); `FlightPlotsData.rowStepMs(times)`, `FlightPlotsData.halfWindowCount(stepMs, windowMs)` (ruling R7)
   - `FlightNormal.rows(data) → { n, t, X: Float64Array(n*16), Y: Float64Array(n*8), q: Uint8Array(n), cruise: Uint8Array(n), maxSpeed: number, oilT: Float64Array(n), oilP: Float64Array(n) }`. `X` and `Y` are row-major. `q[i]` = 1 when the row qualifies. `cruise[i]` = 1 only when `q[i]` = 1.
 
 **Pinned definitions** (each is the spec's rule plus the choices it leaves open, marked *call*):
-- **Feature order, centring and scaling** (*call*, revised 2026-12-13 in Task 3: a fixed offset and scale change only the conditioning, never a prediction; raw squares of RPM and altitude gave cond(C) ≈ 3e8). Each input is centred on a fixed cruise reference and scaled: m = MP − 24, r = (RPM − 2400)/100, f = FF − 8, a = (ALT − 6000)/1000, c = (CARB − 50)/10, s = (SPD − 140)/10. Terms: 0 = 1; 1–6 = m60, r60, f60, a60, c60, s60; 7–9 = m300, f300, s300; 10–15 = squares of terms 1–6. "60" means `trailingMean(…, 60000, 30)` and "300" means `trailingMean(…, 300000, 150)` of the raw input, centred and scaled after averaging. MP is the radio-filtered MP; altitude is the glitch-filtered altitude. Outputs stay raw °F.
+- **Feature order, centring and scaling** (*call*, revised 2026-12-13 in Task 3: a fixed offset and scale change only the conditioning, never a prediction; raw squares of RPM and altitude gave cond(C) ≈ 3e8). Each input is centred on a fixed cruise reference and scaled: m = MP − 24, r = (RPM − 2400)/100, f = FF − 8, a = (ALT − 6000)/1000, c = (CARB − 50)/10, s = (SPD − 140)/10. Terms: 0 = 1; 1–6 = m60, r60, f60, a60, c60, s60; 7–9 = m300, f300, s300; 10–15 = squares of terms 1–6. "60" means `trailingMean(…, 60000, half(60000))` and "300" means `trailingMean(…, 300000, half(300000))` of the raw input, centred and scaled after averaging. MP is the radio-filtered MP; altitude is the glitch-filtered altitude. Outputs stay raw °F.
+- **Half a window** (*ruling R7*, 2026-12-13, Task 4 found recordings before late November are 0.5 Hz, so a fixed count of 30 per 60 s threw away about two-thirds of their airborne rows): `FlightPlotsData.rowStepMs(times)` = the median step between consecutive rows, clamped to [1000, 4000] ms; `FlightPlotsData.halfWindowCount(stepMs, windowMs)` = `Math.ceil(windowMs / 2 / stepMs)`. `half(w)` below means `halfWindowCount(rowStepMs(times), w)` for the file. Every count threshold on a time window uses it: the 60/300 s features, `windowMeans` (its `minCount` default becomes `half(windowMs)`), the oil 60 s means, and later the 30 s smoothing. At 1 Hz this gives the old 30/150.
+- **Missing readings** (*ruling R9*): `MP` = 0 and `Fuel Flow` = 0 are treated as missing (NaN) before any filter or average; the recorder writes 0 for a missing value, and neither can be 0 with the engine running (seen: Fuel Flow 0 in flight on 2026-12-12).
 - **Radio filter:** let p = i−1, the pre-rise row. When `mp[i] − mp[p] ≥ 1.5`, look for the first j > i with `mp[j] ≤ mp[p] + 0.5` (*call*: "returns" means back within 0.5 inHg) and `times[j] − times[p] ≤ 8000`. If every k in [i, j) has `|rpm[k] − rpm[p]| ≤ 20` and `|ff[k] − ff[p]| ≤ 0.5`, set `mp[k] = mp[p]` for k in [i, j). Otherwise leave MP as it is.
-- **Altitude glitch:** row i is a glitch when `|alt[i] − alt[i−1]| > 2000` and some j > i with `times[j] − times[i] ≤ 4000` has `|alt[j] − alt[i−1]| ≤ 2000`. Then rows [i, j) become NaN.
+- **GPS glitch** (*ruling R8*, replaces the 4 s altitude rule: the real KORL glitch is at 14:10:31Z, lasts 8 s, and reads speed ≈ 0 too): `FlightNormal.gpsGlitchMask(times, alt) → Uint8Array(n)`. Scan left to right keeping `ref` = the last altitude not masked. Row i starts a glitch when `|alt[i] − ref| > 2000`; it is a glitch only if some j > i with `times[j] − times[i] ≤ 15000` has `|alt[j] − ref| ≤ 2000` (no RV-9A changes 2,000 ft and back in 15 s). Rows [i, j) are masked and the scan resumes at j; a second jump starting inside [i, j) is part of the same glitch. In masked rows both `altitude_ft` and `speed_kts` are NaN before averaging; the raw plots are not changed. `filterAltGlitch` is removed.
 - **Qualifying row:** raw `speed_kts > 70` and raw `RPM > 1800`; all 16 features finite; all 8 outputs finite and none equal to 0.
 - **Cruise row:** qualifying, raw `speed_kts > 100`, raw `RPM` between 2200 and 2500 inclusive, and max − min of the filtered altitude over `(t − 120 s, t]` < 300 ft.
 - A missing input column gives an all-NaN column, so no row qualifies. Never throw.
@@ -98,7 +100,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - a 5 s +3 spike with RPM +100 is kept
     - a spike lasting 9 s is kept
     - the input array is unchanged
-  - `filterAltGlitch`: 8000 → 0 → 8000 over 1 s gives NaN at the 0; an 8000 → 5500 step that stays down is kept.
+  - `gpsGlitchMask`: 8000 → 0 → 8000 over 1 s masks the 0; an 8-second 8000 → 0 → 8000 with speed 0 masks all 8 rows and rows() sees altitude and speed as NaN there; a 2000 ft jump that returns after 16 s is kept; an 8000 → 5500 step that stays down is kept. `rowStepMs`: 0.5 Hz rows → 2000, 1 Hz → 1000, clamped to [1000, 4000]. `halfWindowCount(2000, 60000)` = 15. Zero `MP` and zero `Fuel Flow` become NaN before the filters.
   - `rows`:
     - qualifying needs speed 70.1 and RPM 1801: (70, 2400) → 0, (71, 1800) → 0, (71, 1801) → 1 after a 300 s warm-up
     - `CHT 3 = 0` → `q = 0`
@@ -127,13 +129,13 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
   - `FlightNormal.sumsOf(rows, mask: Uint8Array) → Sums`
   - `FlightNormal.fit(sumsList: Sums[]) → Model | null`. `Model = { B: Float64Array(128), sd: Float64Array(8), n, id: string }`, where `sd` is the per-row residual SD. Returns null when n < 160 or the system is singular.
   - `FlightNormal.predict(model, x: ArrayLike<number> /*16*/, out: number) → number`
-  - `FlightNormal.windowMeans(rows, windowMs = 60000, minCount = 30) → { xbar: Float64Array(n*16), ybar: Float64Array(n*8) }`. Means over the *qualifying* rows in `(t − windowMs, t]`. NaN unless row i qualifies and the window holds ≥ minCount qualifying rows.
+  - `FlightNormal.windowMeans(rows, windowMs = 60000, minCount = half(windowMs)) → { xbar: Float64Array(n*16), ybar: Float64Array(n*8) }`. Means over the *qualifying* rows in `(t − windowMs, t]`. NaN unless row i qualifies and the window holds ≥ minCount qualifying rows.
   - `FlightNormal.residual60(model, wm, i, out) → number`: `ybar − xbar·B`, NaN when either is NaN.
   - `FlightNormal.meanDiff(model, sums) → Float64Array(8)`: `sy/n − (sx/n)·B`; all NaN when `n === 0`.
   - `FlightNormal.summarize(data) → { firstMs, lastMs, maxSpeed, airborne: boolean, sums: Sums, cruise: Sums, series }`. `airborne` = maxSpeed ≥ 60. A ground-only file gets empty sums.
   - `series = { t: Float64Array(m), xbar: Float32Array(m*16), ybar: Float32Array(m*8), oilT: Float32Array(m), oilP: Float32Array(m) }`.
     - Rows are the qualifying rows with finite window means, kept when `t ≥ lastKept + 10000`.
-    - `oilT` and `oilP` are `trailingMean(…, 60000, 30)` of `Oil Temp` and `Oil Pressure` at those rows.
+    - `oilT` and `oilP` are `trailingMean(…, 60000, half(60000))` of `Oil Temp` and `Oil Pressure` at those rows.
   - `FlightNormal.spread60(model, seriesList) → Float64Array(8)`: SD of `ybar − xbar·B` over every series row of every recording.
 - **Solve** (*call*): centred normal equations on terms 1–15. C = XᵀX/n − x̄x̄ᵀ and c = XᵀY/n − x̄ȳ; Cholesky on the 15×15 C; intercept = ȳ − x̄·β. The system is singular when a pivot ≤ 1e-10 × that diagonal entry of C, or when a term's centred variance is ≤ 1e-12 × its mean square (a constant input; ruling R6).
 - **Residual SD:** `rss = syy − 2·Σ B·xty + Bᵀ·xtx·B` per output, `sd = sqrt(rss / (n − 16))`.
@@ -501,7 +503,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 - **Cursor:** a tap places a vertical line on every lane and updates every key. `_readoutEl` and `_idleReadout` are removed.
 - **Edit charts mode:** every header shows the current editing controls (✕ per reading, + per axis, remove chart, + Add chart, **Raw | 30 s average**). **Done** leaves the mode. There are no chips outside edit mode.
 - **Data:**
-  - Actual lines are `trailingMean(times, col, 30000, 15)` unless smoothing is `raw`.
+  - Actual lines are `trailingMean(times, col, 30000, half(30000))` unless smoothing is `raw`.
   - vs normal lines replace each CHT/EGT with `residual60` per row: NaN gives a gap.
   - A zero line is drawn.
   - The y range is fixed to `extent` of the whole-flight residual series including 0.
