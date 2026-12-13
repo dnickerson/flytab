@@ -82,7 +82,7 @@ match the cockpit instrument fonts **(Dana, 2026-12-10)**.
   - `speed_kts` (GPS ground speed): there is no airspeed column
 - Plus **300 s** trailing averages of `MP`, `Fuel Flow` and `speed_kts`, for CHT lag.
 - Plus the squares of the six 60 s inputs.
-- Model: ordinary least squares with an intercept (17 terms). The outputs fitted are the **raw**
+- Model: ordinary least squares with an intercept (16 terms: the intercept, the 6 + 3 averages and the 6 squares; corrected from "17" on 2026-12-13, the list always had 16). The outputs fitted are the **raw**
   CHT/EGT readings of each row (not averaged).
 - **Trailing averages** need at least half their window: at least 30 rows in the last 60 s and 150 in
   the last 300 s (one row per second). Otherwise the row doesn't qualify. Averages never span files.
@@ -141,9 +141,9 @@ duplicates.
 ### Storage and refit (call)
 
 - Each recording is reduced once to:
-  - **normal-equation sums** `XᵀX` (17×17), `XᵀY` (17×8), `ΣX`, `ΣY`, `n` over all qualifying rows,
+  - **normal-equation sums** `XᵀX` (16×16), `XᵀY` (16×8), `ΣX`, `ΣY`, `n` over all qualifying rows,
     plus the same sums over its **cruise** rows (below)
-  - a **reduced series** for marks: qualifying rows every 10 s, with the 17 features and the 8
+  - a **reduced series** for marks: qualifying rows every 10 s, with the 16 features and the 8
     outputs. A 3 h flight is about 1,000 rows.
 - Stored in a **new IndexedDB database `flytab-flight-normal`** (store `recordings`), keyed by file
   name + `size_bytes` + `modified_ms` from `/flights/list`.
@@ -151,7 +151,7 @@ duplicates.
   - Not the existing `flypi-flights` database: a version bump there risks the logbook.
   - A changed or new file is re-read; a deleted one is dropped. Bump the database version if the
     features change.
-- **Refit** = sum the cached matrices and solve (17×17, Cholesky or Gaussian elimination with
+- **Refit** = sum the cached matrices and solve (16×16, Cholesky or Gaussian elimination with
   partial pivoting): milliseconds.
 - A flight's mean difference from normal = `ΣY/n − (ΣX/n)·B`, exactly, for a linear model. So the
   across-flights view needs no file reads after the cache is built.

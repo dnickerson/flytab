@@ -73,16 +73,16 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
   - `FlightPlotsData.trailingMean(times: number[], col: Float64Array, windowMs: number, minCount: number) → Float64Array`: mean of the finite values with `t` in `(times[i] − windowMs, times[i]]`, or NaN when fewer than `minCount`.
   - `FlightNormal.INPUTS = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts']`
   - `FlightNormal.OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']`
-  - `FlightNormal.N_TERMS = 17`, `FlightNormal.N_OUT = 8`, `FlightNormal.FEATURE_VERSION = 1`
+  - `FlightNormal.N_TERMS = 16`, `FlightNormal.N_OUT = 8`, `FlightNormal.FEATURE_VERSION = 1`
   - `FlightNormal.filterRadioMp(times, mp, rpm, ff) → Float64Array` (new array; the input is not changed)
   - `FlightNormal.filterAltGlitch(times, alt) → Float64Array` (glitch rows become NaN)
-  - `FlightNormal.rows(data) → { n, t, X: Float64Array(n*17), Y: Float64Array(n*8), q: Uint8Array(n), cruise: Uint8Array(n), maxSpeed: number, oilT: Float64Array(n), oilP: Float64Array(n) }`. `X` and `Y` are row-major. `q[i]` = 1 when the row qualifies. `cruise[i]` = 1 only when `q[i]` = 1.
+  - `FlightNormal.rows(data) → { n, t, X: Float64Array(n*16), Y: Float64Array(n*8), q: Uint8Array(n), cruise: Uint8Array(n), maxSpeed: number, oilT: Float64Array(n), oilP: Float64Array(n) }`. `X` and `Y` are row-major. `q[i]` = 1 when the row qualifies. `cruise[i]` = 1 only when `q[i]` = 1.
 
 **Pinned definitions** (each is the spec's rule plus the choices it leaves open, marked *call*):
 - **Feature order and scaling** (*call*: scaling changes only the conditioning, never a prediction): 0 = 1; 1 = MP60; 2 = RPM60/1000; 3 = FF60; 4 = ALT60/1000; 5 = CARB60/100; 6 = SPD60/100; 7 = MP300; 8 = FF300; 9 = SPD300/100; 10–15 = squares of terms 1–6, as scaled. "60" means `trailingMean(…, 60000, 30)` and "300" means `trailingMean(…, 300000, 150)`. MP is the radio-filtered MP; altitude is the glitch-filtered altitude.
 - **Radio filter:** let p = i−1, the pre-rise row. When `mp[i] − mp[p] ≥ 1.5`, look for the first j > i with `mp[j] ≤ mp[p] + 0.5` (*call*: "returns" means back within 0.5 inHg) and `times[j] − times[p] ≤ 8000`. If every k in [i, j) has `|rpm[k] − rpm[p]| ≤ 20` and `|ff[k] − ff[p]| ≤ 0.5`, set `mp[k] = mp[p]` for k in [i, j). Otherwise leave MP as it is.
 - **Altitude glitch:** row i is a glitch when `|alt[i] − alt[i−1]| > 2000` and some j > i with `times[j] − times[i] ≤ 4000` has `|alt[j] − alt[i−1]| ≤ 2000`. Then rows [i, j) become NaN.
-- **Qualifying row:** raw `speed_kts > 70` and raw `RPM > 1800`; all 17 features finite; all 8 outputs finite and none equal to 0.
+- **Qualifying row:** raw `speed_kts > 70` and raw `RPM > 1800`; all 16 features finite; all 8 outputs finite and none equal to 0.
 - **Cruise row:** qualifying, raw `speed_kts > 100`, raw `RPM` between 2200 and 2500 inclusive, and max − min of the filtered altitude over `(t − 120 s, t]` < 300 ft.
 - A missing input column gives an all-NaN column, so no row qualifies. Never throw.
 
@@ -103,7 +103,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - qualifying needs speed 70.1 and RPM 1801: (70, 2400) → 0, (71, 1800) → 0, (71, 1801) → 1 after a 300 s warm-up
     - `CHT 3 = 0` → `q = 0`
     - cruise needs alt range < 300 over 120 s: climbing 400 ft over 120 s → `cruise = 0`
-    - `X[i*17 + 2] === RPM60/1000` and `X[i*17 + 10] === MP60²`
+    - `X[i*16 + 2] === RPM60/1000` and `X[i*16 + 10] === MP60²`
     - no `Carb Temp` column → all `q = 0`, no throw (Review Focus 3)
   - In `flight-plots-data.test.js`: `parseCsv(...).text.event` holds the `event` cells by row, with '' for blanks; a file without `ml_phase` gives all ''.
 - [ ] **Step 2:** `npx vitest run tests/cockpit/flight-normal.test.js tests/cockpit/flight-plots-data.test.js`. Expected: FAIL, `FlightNormal` is not defined.
@@ -122,30 +122,30 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 **Interfaces:**
 - Consumes: `FlightNormal.rows`, `FlightPlotsData.trailingMean`.
 - Produces:
-  - `Sums = { n, xtx: Float64Array(289), xty: Float64Array(136), sx: Float64Array(17), sy: Float64Array(8), syy: Float64Array(8) }`. Row-major; `xty[term*8 + out]`.
+  - `Sums = { n, xtx: Float64Array(256), xty: Float64Array(128), sx: Float64Array(16), sy: Float64Array(8), syy: Float64Array(8) }`. Row-major; `xty[term*8 + out]`.
   - `FlightNormal.emptySums() → Sums`; `FlightNormal.addSums(a: Sums, b: Sums) → Sums` (new object).
   - `FlightNormal.sumsOf(rows, mask: Uint8Array) → Sums`
-  - `FlightNormal.fit(sumsList: Sums[]) → Model | null`. `Model = { B: Float64Array(136), sd: Float64Array(8), n, id: string }`, where `sd` is the per-row residual SD. Returns null when n < 170 or the system is singular.
-  - `FlightNormal.predict(model, x: ArrayLike<number> /*17*/, out: number) → number`
-  - `FlightNormal.windowMeans(rows, windowMs = 60000, minCount = 30) → { xbar: Float64Array(n*17), ybar: Float64Array(n*8) }`. Means over the *qualifying* rows in `(t − windowMs, t]`. NaN unless row i qualifies and the window holds ≥ minCount qualifying rows.
+  - `FlightNormal.fit(sumsList: Sums[]) → Model | null`. `Model = { B: Float64Array(128), sd: Float64Array(8), n, id: string }`, where `sd` is the per-row residual SD. Returns null when n < 160 or the system is singular.
+  - `FlightNormal.predict(model, x: ArrayLike<number> /*16*/, out: number) → number`
+  - `FlightNormal.windowMeans(rows, windowMs = 60000, minCount = 30) → { xbar: Float64Array(n*16), ybar: Float64Array(n*8) }`. Means over the *qualifying* rows in `(t − windowMs, t]`. NaN unless row i qualifies and the window holds ≥ minCount qualifying rows.
   - `FlightNormal.residual60(model, wm, i, out) → number`: `ybar − xbar·B`, NaN when either is NaN.
   - `FlightNormal.meanDiff(model, sums) → Float64Array(8)`: `sy/n − (sx/n)·B`; all NaN when `n === 0`.
   - `FlightNormal.summarize(data) → { firstMs, lastMs, maxSpeed, airborne: boolean, sums: Sums, cruise: Sums, series }`. `airborne` = maxSpeed ≥ 60. A ground-only file gets empty sums.
-  - `series = { t: Float64Array(m), xbar: Float32Array(m*17), ybar: Float32Array(m*8), oilT: Float32Array(m), oilP: Float32Array(m) }`.
+  - `series = { t: Float64Array(m), xbar: Float32Array(m*16), ybar: Float32Array(m*8), oilT: Float32Array(m), oilP: Float32Array(m) }`.
     - Rows are the qualifying rows with finite window means, kept when `t ≥ lastKept + 10000`.
     - `oilT` and `oilP` are `trailingMean(…, 60000, 30)` of `Oil Temp` and `Oil Pressure` at those rows.
   - `FlightNormal.spread60(model, seriesList) → Float64Array(8)`: SD of `ybar − xbar·B` over every series row of every recording.
-- **Solve** (*call*): centred normal equations on terms 1–16. C = XᵀX/n − x̄x̄ᵀ and c = XᵀY/n − x̄ȳ; Cholesky on the 16×16 C; intercept = ȳ − x̄·β. The system is singular when a pivot ≤ 1e-10 × that diagonal entry of C.
-- **Residual SD:** `rss = syy − 2·Σ B·xty + Bᵀ·xtx·B` per output, `sd = sqrt(rss / (n − 17))`.
+- **Solve** (*call*): centred normal equations on terms 1–15. C = XᵀX/n − x̄x̄ᵀ and c = XᵀY/n − x̄ȳ; Cholesky on the 15×15 C; intercept = ȳ − x̄·β. The system is singular when a pivot ≤ 1e-10 × that diagonal entry of C.
+- **Residual SD:** `rss = syy − 2·Σ B·xty + Bᵀ·xtx·B` per output, `sd = sqrt(rss / (n − 16))`.
 - **Model id:** FNV-1a 32-bit hex over the sorted `name|size|modified` strings of the records fitted. Task 6 passes the id in: `fit(sumsList, idSource = '')`.
 
 - [ ] **Step 1: Write failing tests:**
   - **exact recovery:**
-    - make 2,000 synthetic rows with all 17 features varying, Y = known B·x, no noise
+    - make 2,000 synthetic rows with all 16 features varying, Y = known B·x, no noise
     - `fit([sumsOf(rows, q)])` gives B within 1e-8 relative and sd < 1e-6
   - **additivity:** `fit([sA, sB])` deep-equals `fit([addSums(sA, sB)])`; summing per-file sums equals `sumsOf` over the joined rows (1e-9).
   - **mean-difference identity:** with noisy Y, `meanDiff(model, s)[k]` equals the mean of the row residuals `Y − x·B` over the same rows within 1e-9.
-  - **singular (Review Focus 5):** Carb Temp constant at 50 in every row → `fit` returns null and does not throw; 100 rows (n < 170) → null.
+  - **singular (Review Focus 5):** Carb Temp constant at 50 in every row → `fit` returns null and does not throw; 100 rows (n < 160) → null.
   - **windowMeans:**
     - a non-qualifying row is NaN
     - 29 qualifying rows in the window give NaN; 30 give a value
@@ -172,7 +172,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 **Interfaces:**
 - Consumes: `FlightPlotsData.parseCsv`, `FlightNormal.rows`, `sumsOf`, `addSums`, `fit`, `predict`.
 - Produces:
-  - `expected.json = { tool_sha256, files: { <name>: { n, n_cruise, fitted: [[t_ms, out, value] …] } }, model: { B: number[136], sd: number[8], n } }`
+  - `expected.json = { tool_sha256, files: { <name>: { n, n_cruise, fitted: [[t_ms, out, value] …] } }, model: { B: number[128], sd: number[8], n } }`
   - `fitted` holds the first 50 qualifying rows × 8 outputs per file.
 
 - [ ] **Step 1: Pull the recordings.** `~/Android/Sdk/platform-tools/adb forward tcp:19090 tcp:9090`, then `curl -s localhost:19090/flights/list` and fetch every `YYYYMMDD_*.csv` into `/tmp/flight-normal-data/` (reads are open on the tablet server). If the tablet isn't reachable, use `/tmp/fpcheck/data/` and say so in the receipt.
