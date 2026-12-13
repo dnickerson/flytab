@@ -32,6 +32,7 @@ class FlightPlotsData {
      * { times, columns, plottable } from flight CSV text. First row per
      * date + Zulu_Time wins; a step of more than 12 h between kept rows is a wrong
      * date across 00:00Z and is corrected by 24 h (as Logbook.mlFromCsv does).
+     * text holds the ml_phase and event cells of the kept rows ('' when blank or the column is absent).
      * columns holds every header column except NON_PLOTTABLE; plottable is those
      * with at least one finite non-zero value, in header order.
      * Throws 'too many rows' past MAX_ROWS kept rows, 'no data' if none has a time.
@@ -53,6 +54,8 @@ class FlightPlotsData {
 
         const times = [];
         const cells = numeric.map(() => []);
+        const iPhase = header.indexOf('ml_phase'), iEvent = header.indexOf('event');
+        const textCols = { ml_phase: [], event: [] };   // aligned with times
         const seen = new Set();
         let prevMs = null, dropped = 0;
         if (iTime >= 0 && iDate >= 0) {
@@ -72,6 +75,8 @@ class FlightPlotsData {
                 prevMs = ms;
                 if (times.length >= FlightPlotsData.MAX_ROWS) throw new Error('too many rows');
                 times.push(ms);
+                textCols.ml_phase.push(iPhase >= 0 ? f[iPhase].trim() : '');
+                textCols.event.push(iEvent >= 0 ? f[iEvent].trim() : '');
                 for (let k = 0; k < numeric.length; k++) {
                     const cell = f[numeric[k]];
                     const v = cell.trim() !== '' ? Number(cell) : NaN;
@@ -88,7 +93,28 @@ class FlightPlotsData {
             columns[header[idx]] = arr;
             if (arr.some((v) => v !== 0 && !Number.isNaN(v))) plottable.push(header[idx]);
         });
-        return { times, columns, plottable, dropped };
+        return { times, columns, plottable, dropped, text: textCols };
+    }
+
+    /**
+     * Mean of the finite values of col with time in (times[i] - windowMs, times[i]], or NaN
+     * when fewer than minCount. O(n): running sum and count over a two-pointer window.
+     */
+    static trailingMean(times, col, windowMs, minCount) {
+        const n = times.length;
+        const out = new Float64Array(n);
+        let left = 0, sum = 0, count = 0;
+        for (let i = 0; i < n; i++) {
+            const v = col[i];
+            if (Number.isFinite(v)) { sum += v; count++; }
+            while (times[left] <= times[i] - windowMs) {
+                const o = col[left];
+                if (Number.isFinite(o)) { sum -= o; count--; }
+                left++;
+            }
+            out[i] = count >= minCount && count > 0 ? sum / count : NaN;
+        }
+        return out;
     }
 
     static MIN_SPAN_MS = 30000;

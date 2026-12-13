@@ -340,3 +340,22 @@ describe('reading names the layout can hold', () => {
         expect(FlightPlotsData.isSavableName('x'.repeat(65))).toBe(false);
     });
 });
+
+describe('parseCsv text columns', () => {
+    it('text.event holds the event cells by row, blanks as empty strings', () => {
+        const r = FlightPlotsData.parseCsv(csv('Zulu_Time,date,RPM,ml_phase,event',
+            '3:23:05 PM,2026-11-14,770,cruise,',
+            '3:23:06 PM,2026-11-14,780,cruise,RUNUP START',
+            '3:23:06 PM,2026-11-14,790,cruise,DUP',
+            '3:23:07 PM,2026-11-14,780,,'));
+        expect(r.text.event).toEqual(['', 'RUNUP START', '']);
+        expect(r.text.ml_phase).toEqual(['cruise', 'cruise', '']);
+        expect(r.text.event.length).toBe(r.times.length);
+    });
+
+    it('a file without ml_phase gives all empty strings', () => {
+        const r = FlightPlotsData.parseCsv(csv(H, '3:23:05 PM,2026-11-14,770,1000', '3:23:06 PM,2026-11-14,780,1000'));
+        expect(r.text.ml_phase).toEqual(['', '']);
+        expect(r.text.event).toEqual(['', '']);
+    });
+});
