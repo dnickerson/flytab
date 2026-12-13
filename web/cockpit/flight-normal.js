@@ -7,7 +7,7 @@
 class FlightNormal {
     static INPUTS = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts'];
     static OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'];
-    static N_TERMS = 17;
+    static N_TERMS = 16;
     static N_OUT = 8;
     static FEATURE_VERSION = 1;
 
@@ -59,7 +59,7 @@ class FlightNormal {
     }
 
     /**
-     * Feature rows for one flight. X (n x 17) and Y (n x 8) are row-major; q[i] = 1 for a
+     * Feature rows for one flight. X (n x 16) and Y (n x 8) are row-major; q[i] = 1 for a
      * qualifying row (speed > 70, RPM > 1800, all features finite, all outputs finite and
      * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. A missing column is NaN,
      * so no row qualifies.

@@ -107,7 +107,7 @@ describe('rows', () => {
     it('exposes the pinned constants', () => {
         expect(N.INPUTS).toEqual(['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts']);
         expect(N.OUTPUTS).toEqual(['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']);
-        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([17, 8, 1]);
+        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([16, 8, 1]);
     });
     it('qualifying needs speed > 70 and RPM > 1800, after a 300 s warm-up', () => {
         const n = 400;
@@ -144,18 +144,29 @@ describe('rows', () => {
     it('features are scaled and ordered', () => {
         const r = N.rows(make(400, { 'RPM': () => 2400, 'MP': () => 23 }));
         const i = 399;
-        expect(r.X[i * 17]).toBe(1);
-        expect(r.X[i * 17 + 1]).toBeCloseTo(23, 9);
-        expect(r.X[i * 17 + 2]).toBeCloseTo(2.4, 9);
-        expect(r.X[i * 17 + 4]).toBeCloseTo(6, 9);
-        expect(r.X[i * 17 + 5]).toBeCloseTo(0.6, 9);
-        expect(r.X[i * 17 + 6]).toBeCloseTo(1.2, 9);
-        expect(r.X[i * 17 + 10]).toBeCloseTo(23 * 23, 9);
-        expect(r.X[i * 17 + 15]).toBeCloseTo(1.2 * 1.2, 9);
+        expect(r.X[i * 16]).toBe(1);
+        expect(r.X[i * 16 + 1]).toBeCloseTo(23, 9);
+        expect(r.X[i * 16 + 2]).toBeCloseTo(2.4, 9);
+        expect(r.X[i * 16 + 4]).toBeCloseTo(6, 9);
+        expect(r.X[i * 16 + 5]).toBeCloseTo(0.6, 9);
+        expect(r.X[i * 16 + 6]).toBeCloseTo(1.2, 9);
+        expect(r.X[i * 16 + 10]).toBeCloseTo(23 * 23, 9);
+        expect(r.X[i * 16 + 15]).toBeCloseTo(1.2 * 1.2, 9);
         expect(r.Y[i * 8]).toBe(350);
         expect(r.maxSpeed).toBe(120);
         expect(r.oilT[i]).toBe(190);
         expect(r.oilP[i]).toBe(70);
+    });
+    it('X has 16 columns per row and none is identically 0 over qualifying rows', () => {
+        const n = 400;
+        const r = N.rows(make(n));
+        expect(r.X.length).toBe(n * 16);
+        expect(r.q[399]).toBe(1);
+        for (let k = 0; k < 16; k++) {
+            let nonzero = false;
+            for (let i = 0; i < n; i++) if (r.q[i] && r.X[i * 16 + k] !== 0) nonzero = true;
+            expect(nonzero, `column ${k}`).toBe(true);
+        }
     });
     it('no Carb Temp column: every q is 0 and nothing throws', () => {
         const r = N.rows(make(400, {}, ['Carb Temp']));
