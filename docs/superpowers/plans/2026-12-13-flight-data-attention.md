@@ -135,7 +135,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - Rows are the qualifying rows with finite window means, kept when `t ≥ lastKept + 10000`.
     - `oilT` and `oilP` are `trailingMean(…, 60000, 30)` of `Oil Temp` and `Oil Pressure` at those rows.
   - `FlightNormal.spread60(model, seriesList) → Float64Array(8)`: SD of `ybar − xbar·B` over every series row of every recording.
-- **Solve** (*call*): centred normal equations on terms 1–15. C = XᵀX/n − x̄x̄ᵀ and c = XᵀY/n − x̄ȳ; Cholesky on the 15×15 C; intercept = ȳ − x̄·β. The system is singular when a pivot ≤ 1e-10 × that diagonal entry of C.
+- **Solve** (*call*): centred normal equations on terms 1–15. C = XᵀX/n − x̄x̄ᵀ and c = XᵀY/n − x̄ȳ; Cholesky on the 15×15 C; intercept = ȳ − x̄·β. The system is singular when a pivot ≤ 1e-10 × that diagonal entry of C, or when a term's centred variance is ≤ 1e-12 × its mean square (a constant input; ruling R6).
 - **Residual SD:** `rss = syy − 2·Σ B·xty + Bᵀ·xtx·B` per output, `sd = sqrt(rss / (n − 16))`.
 - **Model id:** FNV-1a 32-bit hex over the sorted `name|size|modified` strings of the records fitted. Task 6 passes the id in: `fit(sumsList, idSource = '')`.
 
