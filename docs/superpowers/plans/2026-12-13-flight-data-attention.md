@@ -79,7 +79,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
   - `FlightNormal.rows(data) → { n, t, X: Float64Array(n*16), Y: Float64Array(n*8), q: Uint8Array(n), cruise: Uint8Array(n), maxSpeed: number, oilT: Float64Array(n), oilP: Float64Array(n) }`. `X` and `Y` are row-major. `q[i]` = 1 when the row qualifies. `cruise[i]` = 1 only when `q[i]` = 1.
 
 **Pinned definitions** (each is the spec's rule plus the choices it leaves open, marked *call*):
-- **Feature order and scaling** (*call*: scaling changes only the conditioning, never a prediction): 0 = 1; 1 = MP60; 2 = RPM60/1000; 3 = FF60; 4 = ALT60/1000; 5 = CARB60/100; 6 = SPD60/100; 7 = MP300; 8 = FF300; 9 = SPD300/100; 10–15 = squares of terms 1–6, as scaled. "60" means `trailingMean(…, 60000, 30)` and "300" means `trailingMean(…, 300000, 150)`. MP is the radio-filtered MP; altitude is the glitch-filtered altitude.
+- **Feature order, centring and scaling** (*call*, revised 2026-12-13 in Task 3: a fixed offset and scale change only the conditioning, never a prediction; raw squares of RPM and altitude gave cond(C) ≈ 3e8). Each input is centred on a fixed cruise reference and scaled: m = MP − 24, r = (RPM − 2400)/100, f = FF − 8, a = (ALT − 6000)/1000, c = (CARB − 50)/10, s = (SPD − 140)/10. Terms: 0 = 1; 1–6 = m60, r60, f60, a60, c60, s60; 7–9 = m300, f300, s300; 10–15 = squares of terms 1–6. "60" means `trailingMean(…, 60000, 30)` and "300" means `trailingMean(…, 300000, 150)` of the raw input, centred and scaled after averaging. MP is the radio-filtered MP; altitude is the glitch-filtered altitude. Outputs stay raw °F.
 - **Radio filter:** let p = i−1, the pre-rise row. When `mp[i] − mp[p] ≥ 1.5`, look for the first j > i with `mp[j] ≤ mp[p] + 0.5` (*call*: "returns" means back within 0.5 inHg) and `times[j] − times[p] ≤ 8000`. If every k in [i, j) has `|rpm[k] − rpm[p]| ≤ 20` and `|ff[k] − ff[p]| ≤ 0.5`, set `mp[k] = mp[p]` for k in [i, j). Otherwise leave MP as it is.
 - **Altitude glitch:** row i is a glitch when `|alt[i] − alt[i−1]| > 2000` and some j > i with `times[j] − times[i] ≤ 4000` has `|alt[j] − alt[i−1]| ≤ 2000`. Then rows [i, j) become NaN.
 - **Qualifying row:** raw `speed_kts > 70` and raw `RPM > 1800`; all 16 features finite; all 8 outputs finite and none equal to 0.
@@ -103,7 +103,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - qualifying needs speed 70.1 and RPM 1801: (70, 2400) → 0, (71, 1800) → 0, (71, 1801) → 1 after a 300 s warm-up
     - `CHT 3 = 0` → `q = 0`
     - cruise needs alt range < 300 over 120 s: climbing 400 ft over 120 s → `cruise = 0`
-    - `X[i*16 + 2] === RPM60/1000` and `X[i*16 + 10] === MP60²`
+    - `X[i*16 + 2] === (RPM60 − 2400)/100` and `X[i*16 + 10] === (MP60 − 24)²`
     - no `Carb Temp` column → all `q = 0`, no throw (Review Focus 3)
   - In `flight-plots-data.test.js`: `parseCsv(...).text.event` holds the `event` cells by row, with '' for blanks; a file without `ml_phase` gives all ''.
 - [ ] **Step 2:** `npx vitest run tests/cockpit/flight-normal.test.js tests/cockpit/flight-plots-data.test.js`. Expected: FAIL, `FlightNormal` is not defined.
@@ -142,7 +142,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 - [ ] **Step 1: Write failing tests:**
   - **exact recovery:**
     - make 2,000 synthetic rows with all 16 features varying, Y = known B·x, no noise
-    - `fit([sumsOf(rows, q)])` gives B within 1e-8 relative and sd < 1e-6
+    - `fit([sumsOf(rows, q)])` gives B within 1e-8 relative, every prediction within 1e-7 °F, and sd < 1e-3 (the noiseless sd floors near 1e-4 from cancellation in syy/n − ȳ² at CHT/EGT magnitudes; harmless at real spreads of 8–30 °F)
   - **additivity:** `fit([sA, sB])` deep-equals `fit([addSums(sA, sB)])`; summing per-file sums equals `sumsOf` over the joined rows (1e-9).
   - **mean-difference identity:** with noisy Y, `meanDiff(model, s)[k]` equals the mean of the row residuals `Y − x·B` over the same rows within 1e-9.
   - **singular (Review Focus 5):** Carb Temp constant at 50 in every row → `fit` returns null and does not throw; 100 rows (n < 160) → null.
