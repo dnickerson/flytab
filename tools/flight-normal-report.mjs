@@ -13,8 +13,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const load = (file, name) => new Function(readFileSync(join(root, file), 'utf8') + `\nreturn ${name};`)();
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const FlightNormal = globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
+globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
 const FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
-const EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
 
 const dir = process.argv[2];
 if (!dir) { console.error('usage: node tools/flight-normal-report.mjs <dir> [out.md]'); process.exit(2); }
@@ -53,7 +53,7 @@ for (const f of fl) sumsAll = FlightNormal.addSums(sumsAll, f.sum.sums);
 const model = FlightNormal.fit(fl.map((f) => f.sum.sums), fl.map((f) => f.name).join('|'));
 if (!model) { console.error('not enough airborne data to fit'); process.exit(1); }
 model.sd60 = FlightNormal.spread60(model, fl.map((f) => f.sum.series));
-const limits = EngineLimits.limits();
+const limits = EngineLimits.DEFAULTS;
 
 const rows = fl.map((f) => {
     const marks = FlightAttention.marks(model, f.sum.series, limits);

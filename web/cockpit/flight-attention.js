@@ -50,9 +50,9 @@ class FlightAttention {
         return `${m.reading} ${m.level}`;
     }
 
-    static _push(out, t, span, kind, reading, level, vals) {
-        let peak = 0;
-        for (let i = span.a; i <= span.b; i++) if (Math.abs(vals[i]) > Math.abs(peak)) peak = vals[i];
+    static _push(out, t, span, kind, reading, level, vals, pass) {
+        let peak = 0;   // largest magnitude among the PASSING rows only
+        for (let i = span.a; i <= span.b; i++) if (pass(i) && Math.abs(vals[i]) > Math.abs(peak)) peak = vals[i];
         const m = { kind, reading, level, startMs: t[span.a], endMs: t[span.b], peak, text: '' };
         m.text = FlightAttention.textFor(m);
         out.push(m);
@@ -89,49 +89,56 @@ class FlightAttention {
                 for (let i = 0; i < n; i++) { rk[i] = r[i * NO + k]; pk[i] = pull[i * NO + k]; }
                 const name = FlightAttention.OUTPUTS[k];
                 if (Number.isFinite(sd)) {
-                    for (const s of FlightAttention._spans(t, (i) => isOff(i))) FlightAttention._push(out, t, s, 'off', name, null, rk);
+                    for (const s of FlightAttention._spans(t, (i) => isOff(i))) FlightAttention._push(out, t, s, 'off', name, null, rk, isOff);
                 }
-                for (const s of FlightAttention._spans(t, (i) => isPull(i))) FlightAttention._push(out, t, s, 'pull', name, null, pk);
+                for (const s of FlightAttention._spans(t, (i) => isPull(i))) FlightAttention._push(out, t, s, 'pull', name, null, pk, isPull);
             }
         }
         if (limits) FlightAttention._limitMarks(out, series, limits);
         return out.sort((a, b) => a.startMs - b.startMs);
     }
 
+    /** Limit marks; levels come from EngineLimits (the ENG page's own rules), judged on 60 s means. */
     static _limitMarks(out, series, L) {
         const t = series.t, n = series.t.length, NO = 8;
         const col = (get) => { const v = new Float64Array(n); for (let i = 0; i < n; i++) v[i] = get(i); return v; };
-        const high = (name, vals, caution, danger) => {
-            if (!Number.isFinite(caution) && !Number.isFinite(danger)) return;
-            const lvl = (i) => (vals[i] >= danger ? 'danger' : vals[i] >= caution ? 'caution' : null);
-            FlightAttention._levelRuns(out, t, name, vals, lvl);
+        const high = (name, vals, levelFn) => {
+            const lvl = (i) => { const l = levelFn(vals[i], L); return l === 'normal' ? null : l; };
+            // peak: the highest reading among the passing rows
+            const peak = (s) => {
+                let p = NaN;
+                for (let i = s.a; i <= s.b; i++) if (lvl(i) !== null && !(vals[i] <= p)) p = vals[i];
+                return p;
+            };
+            FlightAttention._levelRuns(out, t, name, lvl, peak);
         };
         for (let k = 0; k < NO; k++) {
-            const vals = col((i) => series.ybar[i * NO + k]);
-            const chtK = k < 4;
-            high(FlightAttention.OUTPUTS[k], vals, chtK ? L.chtCaution : L.egtCaution, chtK ? L.chtDanger : L.egtDanger);
+            high(FlightAttention.OUTPUTS[k], col((i) => series.ybar[i * NO + k]),
+                k < 4 ? EngineLimits.chtLevel : EngineLimits.egtLevel);
         }
-        high('Oil temp', col((i) => series.oilT[i]), L.oilTempCaution, L.oilTempDanger);
+        high('Oil temp', col((i) => series.oilT[i]), EngineLimits.oilTempLevel);
         const p = col((i) => series.oilP[i]);
-        const lvl = (i) => {
-            const v = p[i];
-            if (v < L.oilPressLow || v > L.oilPressDanger) return 'danger';
-            if (v < L.oilPressCautionLow || v > L.oilPressCautionHigh) return 'caution';
-            return null;
+        const lvl = (i) => { const l = EngineLimits.oilPressLevel(p[i], L); return l === 'normal' ? null : l; };
+        // peak: the passing reading farthest outside its own limit (lowest if low, highest if high)
+        const peak = (s) => {
+            let best = NaN, bestD = -Infinity;
+            for (let i = s.a; i <= s.b; i++) {
+                if (lvl(i) === null) continue;
+                const d = p[i] <= L.oilPressCautionLow ? L.oilPressCautionLow - p[i] : p[i] - L.oilPressCautionHigh;
+                if (d > bestD) { bestD = d; best = p[i]; }
+            }
+            return best;
         };
-        FlightAttention._levelRuns(out, t, 'Oil pressure', p, lvl);
+        FlightAttention._levelRuns(out, t, 'Oil pressure', lvl, peak);
     }
 
     /** Runs of "any level"; danger anywhere in a run makes the whole run danger. */
-    static _levelRuns(out, t, name, vals, lvl) {
+    static _levelRuns(out, t, name, lvl, peakOf) {
         for (const s of FlightAttention._spans(t, (i) => lvl(i) !== null)) {
             let danger = false;
             for (let i = s.a; i <= s.b; i++) if (lvl(i) === 'danger') { danger = true; break; }
-            // peak: the reading farthest from the normal band; for pressure either side, else the max
-            let peak = vals[s.a];
-            for (let i = s.a; i <= s.b; i++) if (Math.abs(vals[i]) > Math.abs(peak) || name !== 'Oil pressure' && vals[i] > peak) peak = vals[i];
             const m = { kind: 'limit', reading: name, level: danger ? 'danger' : 'caution',
-                startMs: t[s.a], endMs: t[s.b], peak, text: '' };
+                startMs: t[s.a], endMs: t[s.b], peak: peakOf(s), text: '' };
             m.text = FlightAttention.textFor(m);
             out.push(m);
         }

@@ -6,6 +6,7 @@ import { readFileSync } from 'fs';
 
 const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn ${name};`)();
 globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
+globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
 globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
 const A = load('web/cockpit/flight-attention.js', 'FlightAttention');
 
@@ -103,6 +104,47 @@ describe('FlightAttention.marks', () => {
     it('hostile reading name is plain data in text', () => {
         const txt = A.textFor({ kind: 'limit', reading: '<img onerror=x>', level: 'danger' });
         expect(txt).toBe('<img onerror=x> danger');
+    });
+});
+
+describe('FlightAttention limit marks use the ENG page rules; peak over passing rows', () => {
+    it('low oil pressure 20 -> 50 psi: peak 20', () => {
+        const s = series(300, (i, y, ss) => { if (i >= 50 && i <= 180) ss.oilP[i] = 20 + 30 * (i - 50) / 130; });
+        const m = A.marks(null, s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0]).toMatchObject({ level: 'danger', peak: 20, text: 'Oil pressure danger' });
+    });
+    it('a merged span never reports a normal row as peak', () => {
+        // 130 s low, 40 s normal (70 psi), 130 s low again: merged into one mark
+        const s = series(400, (i, y, ss) => { if (i < 130 || (i >= 170 && i < 300)) ss.oilP[i] = 50 + (i % 3); });
+        const m = A.marks(null, s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0].peak).toBe(50);
+        expect(m[0].startMs).toBe(T0);
+        expect(m[0].endMs).toBe(T0 + 299000);
+    });
+    it('caution and danger rows in one run -> one danger mark spanning both', () => {
+        const s = series(300, (i, y) => { y[0] = i < 100 ? 400 : i < 200 ? 440 : 400; });
+        const m = A.marks(null, s, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0]).toMatchObject({ level: 'danger', peak: 440, startMs: T0, endMs: T0 + 299000 });
+    });
+    it('oil pressure exactly 55 and exactly 95 are caution; 25 and 100 are danger', () => {
+        for (const [v, lvl] of [[55, 'caution'], [95, 'caution'], [25, 'danger'], [100, 'danger']]) {
+            const s = series(200, (i, y, ss) => { ss.oilP[i] = v; });
+            const m = A.marks(null, s, LIMITS);
+            expect(m).toHaveLength(1);
+            expect(m[0].level).toBe(lvl);
+        }
+    });
+    it('NaN rows never pass', () => {
+        const s = series(300, (i, y, ss) => { y[0] = NaN; ss.oilP[i] = NaN; ss.oilT[i] = NaN; });
+        expect(A.marks(null, s, LIMITS)).toEqual([]);
+    });
+    it('off peak ignores non-passing rows inside a merged span', () => {
+        const s = series(400, (i, y) => { y[1] = (i < 130 || (i >= 170 && i < 300)) ? 30 : 5; });
+        const m = A.marks(zeroModel(8), s, LIMITS).find((x) => x.kind === 'off');
+        expect(m.peak).toBe(30);
     });
 });
 
