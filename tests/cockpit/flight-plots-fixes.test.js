@@ -17,6 +17,12 @@ const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
 globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const F = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
+globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
+globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
+globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
+Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-normal-store.js', 'utf8') + '\nreturn { FlightNormalStore, FlightNormalCache };')());
+Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-maintenance.js', 'utf8') + '\nreturn { FlightMaintenanceLog, FlightMaintenanceEditor };')());
+globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
 const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
@@ -128,7 +134,7 @@ beforeEach(() => {
 describe('Flight Data page fixes', () => {
     it('traffic logs are not listed', async () => {
         await fp.show(); await flush();
-        expect(q('.fp-row-name').map((e) => e.textContent)).toEqual(['20261207_KLKR-KLKR.csv']);
+        expect(q('.fp-row').map((e) => e.dataset.name)).toEqual(['20261207_KLKR-KLKR.csv']);
     });
 
     it('Chart.js handles no events itself and its decimation is off', async () => {
@@ -165,7 +171,7 @@ describe('Flight Data page fixes', () => {
             c.scales = { x: { getValueForPixel: (px) => fp._bounds.min + px * 10 } };
             c.chartArea = { left: 0, right: 1000, top: 0, bottom: 100 };
         });
-        const [c1, c2] = q('canvas');
+        const [c1, c2] = q('canvas.fp-canvas');
         const ptr = (el, type, x, id) => {
             const e = new Event(type, { bubbles: true });
             Object.assign(e, { pointerId: id, clientX: x, clientY: 50 });
@@ -200,7 +206,7 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
     it('lists only recordings (names starting with a date), not Engine ML logs', async () => {
         list = [{ name: 'engineml_d15b2aa1.csv' }, { name: '20261022_KLKR-KORL.csv' }, { name: '20260319_1429Z.csv' }, { name: 'a.csv' }];
         await fp.show(); await flush();
-        expect(q('.fp-row-name').map((e) => e.textContent)).toEqual(['20261022_KLKR-KORL.csv', '20260319_1429Z.csv']);
+        expect(q('.fp-row').map((e) => e.dataset.name)).toEqual(['20261022_KLKR-KORL.csv', '20260319_1429Z.csv']);
     });
 
     it('a logbook file name without a date still opens', async () => {

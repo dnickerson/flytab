@@ -351,13 +351,101 @@ class FlightPlotsData {
         return 'Other';
     }
 
-    static color(name) {
+    /** Cylinders 1-4 (CHT and EGT): blue, orange, teal, pink. They pass the dataviz validator for
+     *  all pairs (CVD dE >= 8, normal >= 15, >= 3:1 on white); red is left out because it means danger. */
+    static CYL_COLORS = ['#1b64be', '#d4570f', '#008a6e', '#e05a9e'];
+    /** The first other reading on an axis: charcoal on the left, slate on the right. */
+    static AXIS_COLORS = { yLeft: '#15181d', yRight: '#7c8796' };
+    /** Further readings: a stable hash of the name. Every one >= 3:1 on white. */
+    static PALETTE = ['#6a1b9a', '#00796b', '#ad1457', '#5d4037', '#37474f', '#283593', '#6b6b00', '#800000'];
+
+    /**
+     * Line colour for a reading. axis is 'yLeft' | 'yRight'; indexOnAxis counts the non-cylinder
+     * readings before this one on that axis (0 = the first).
+     */
+    static color(name, axis = 'yLeft', indexOnAxis = 0) {
         const cyl = /^(?:EGT|CHT) ([1-4])$/.exec(name);
-        // Saturated darks, each >= 4.5:1 on the white chart (sunlight); light tints vanish outdoors.
-        if (cyl) return ['#c8102e', '#1a7f37', '#0050c8', '#b35900'][cyl[1] - 1];
-        const pal = ['#6a1b9a', '#00796b', '#ad1457', '#5d4037', '#37474f', '#283593', '#6b6b00', '#800000'];
+        if (cyl) return FlightPlotsData.CYL_COLORS[cyl[1] - 1];
+        if (indexOnAxis === 0) return FlightPlotsData.AXIS_COLORS[axis === 'yRight' ? 'yRight' : 'yLeft'];
+        const pal = FlightPlotsData.PALETTE;
         let h = 0;
         for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
         return pal[h % pal.length];
+    }
+
+    /** True for a cylinder reading (CHT/EGT 1-4), which keeps its own colour on any axis. */
+    static isCylinder(name) {
+        return /^(?:EGT|CHT) [1-4]$/.test(name);
+    }
+
+    // ---- Flight list: names and sorting ----
+
+    /**
+     * Date and route from a recording name. Route names follow FlightNormalCache.ROUTE_RE
+     * (YYYYMMDD_FROM-TO[_N].csv); any other name keeps its date (when the first 8 digits are a
+     * real date) and gives a null route.
+     * @returns {{date: string|null, from: string|null, to: string|null, part: number|null}}
+     */
+    static parseName(name) {
+        const out = { date: null, from: null, to: null, part: null };
+        if (typeof name !== 'string') return out;
+        const d = /^(\d{4})(\d{2})(\d{2})_/.exec(name);
+        if (!d) return out;
+        const t = new Date(Date.UTC(+d[1], +d[2] - 1, +d[3]));
+        if (t.getUTCFullYear() !== +d[1] || t.getUTCMonth() !== +d[2] - 1 || t.getUTCDate() !== +d[3]) return out;
+        out.date = `${d[1]}-${d[2]}-${d[3]}`;
+        const r = FlightNormalCache.ROUTE_RE.exec(name);
+        if (r) {
+            out.from = r[2];
+            out.to = r[3];
+            out.part = r[4] != null ? Number(r[4]) : null;
+        }
+        return out;
+    }
+
+    static get SORT_KEY() { return 'flytab_plot_list_sort'; }
+    static get SORT_DEFAULT() { return { key: 'date', dir: 'desc' }; }
+
+    static _validSort(s) {
+        return !!s && typeof s === 'object' && ['date', 'route', 'duration'].includes(s.key) && ['asc', 'desc'].includes(s.dir);
+    }
+
+    /** The saved list sort, or date/newest first when absent or invalid. */
+    static loadSort() {
+        try {
+            const s = JSON.parse(localStorage.getItem(FlightPlotsData.SORT_KEY));
+            if (FlightPlotsData._validSort(s)) return { key: s.key, dir: s.dir };
+        } catch { /* corrupt JSON or storage unavailable */ }
+        return FlightPlotsData.SORT_DEFAULT;
+    }
+
+    static saveSort(s) {
+        if (!FlightPlotsData._validSort(s)) return;
+        try { localStorage.setItem(FlightPlotsData.SORT_KEY, JSON.stringify({ key: s.key, dir: s.dir })); } catch { /* full/denied */ }
+    }
+
+    /**
+     * Rows ({ name, date, route, durationMs, firstMs }) sorted by sort.key in sort.dir, as a new
+     * array. A null key sorts last in either direction. Date ties break by firstMs (same-day
+     * flights in flight order, not name order), then name. Route and duration ties keep the
+     * default order (date, newest first).
+     */
+    static sortRows(rows, sort) {
+        const s = FlightPlotsData._validSort(sort) ? sort : FlightPlotsData.SORT_DEFAULT;
+        const sign = s.dir === 'asc' ? 1 : -1;
+        // null last whatever the direction; otherwise compare in the given direction
+        const cmp = (a, b, dirSign) => {
+            const an = a == null, bn = b == null;
+            if (an || bn) return an === bn ? 0 : (an ? 1 : -1);
+            return a < b ? -dirSign : a > b ? dirSign : 0;
+        };
+        const byDate = (a, b, dirSign) => cmp(a.date, b.date, dirSign) || cmp(a.firstMs, b.firstMs, dirSign)
+            || cmp(a.name, b.name, dirSign);
+        const fns = {
+            date: (a, b) => byDate(a, b, sign),
+            route: (a, b) => cmp(a.route, b.route, sign) || byDate(a, b, -1),
+            duration: (a, b) => cmp(a.durationMs, b.durationMs, sign) || byDate(a, b, -1),
+        };
+        return rows.slice().sort(fns[s.key]);
     }
 }

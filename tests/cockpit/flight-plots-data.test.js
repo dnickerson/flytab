@@ -279,11 +279,11 @@ describe('layout', () => {
         expect(F.group('GP 2')).toBe('Other');
     });
     it('color is fixed per cylinder and stable otherwise', () => {
-        expect(F.color('EGT 2')).toBe('#1a7f37');
-        expect(F.color('CHT 2')).toBe('#1a7f37');
-        expect(F.color('EGT 1')).toBe('#c8102e');
-        expect(F.color('CHT 4')).toBe('#b35900');
-        expect(F.color('RPM')).toBe(F.color('RPM'));
+        expect(F.color('EGT 2')).toBe('#d4570f');
+        expect(F.color('CHT 2')).toBe('#d4570f');
+        expect(F.color('EGT 1')).toBe('#1b64be');
+        expect(F.color('CHT 4')).toBe('#e05a9e');
+        expect(F.color('RPM', 'yLeft', 1)).toBe(F.color('RPM', 'yLeft', 1));
         expect(F.color('__proto__')).toMatch(/^#[0-9a-f]{6}$/);
     });
 });

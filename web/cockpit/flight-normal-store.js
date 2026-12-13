@@ -25,7 +25,12 @@ class FlightNormalStore {
                 if (db.objectStoreNames.contains(FlightNormalStore.STORE)) db.deleteObjectStore(FlightNormalStore.STORE);
                 db.createObjectStore(FlightNormalStore.STORE, { keyPath: 'name' });
             };
-            req.onsuccess = () => { this._db = req.result; resolve(); };
+            req.onsuccess = () => {
+                const db = this._db = req.result;
+                // Let a newer or older build (or a delete) take the database: close, don't block it.
+                db.onversionchange = () => { db.close(); if (this._db === db) this._db = null; };
+                resolve();
+            };
             req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
             req.onblocked = () => reject(new Error('IndexedDB open blocked'));
         });
@@ -96,11 +101,14 @@ class FlightNormalCache {
      * Brings the cache in line with the listing ([{ name, size_bytes, modified_ms }]): reads the
      * recordings that are new or whose size or modified time changed, one at a time, and puts each
      * alone once summarised; deletes records of files no longer eligible. Returns all current records.
-     * A fetch failure stores nothing (the file is tried again next sync).
+     * A fetch failure stores nothing (the file is tried again next sync). A listing that is not an
+     * array throws TypeError before anything is read or deleted (a failed listing must never
+     * empty the cache).
      */
     async sync(listing, { skipName = null, onProgress = null, isCancelled = null } = {}) {
+        if (!Array.isArray(listing)) throw new TypeError('listing must be an array');
         const wanted = new Map();
-        for (const e of listing || []) {
+        for (const e of listing) {
             if (!e || typeof e.name !== 'string') continue;
             if (!FlightPlotsData.RECORDING_RE.test(e.name) || FlightPlotsData.TRAFFIC_RE.test(e.name)) continue;
             if (e.name === skipName) continue;

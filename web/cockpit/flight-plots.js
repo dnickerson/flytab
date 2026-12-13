@@ -1,9 +1,13 @@
 /**
  * FlyTab — Flight Data page.
- * Lists recorded flights from the on-device flights server and plots up to 4
- * stacked Chart.js charts that share one time axis (synced zoom / pan / readout).
- * Nothing loads until the page is opened; hide() destroys every chart and drops the data.
- * File names and contents are untrusted: everything file-derived is set with textContent.
+ * List view (FlightPlotsList): a trend of each flight's cruise CHT/EGT against the engine's
+ * learned normal over a sortable table of recorded flights. The page owns the per-recording cache
+ * (FlightNormalStore/FlightNormalCache), fits the normal and recounts the marks, and hands each
+ * stage's result to the list.
+ * Plot view: up to 4 stacked Chart.js charts that share one time axis (synced zoom / pan / readout).
+ * Nothing loads until the page is opened; hide() stops the cache work, destroys every chart and
+ * drops the data. File names and contents are untrusted: everything file-derived is set with
+ * textContent.
  */
 class FlightPlots {
     static BASE_URL = 'http://localhost:9090/flights/';
@@ -22,6 +26,9 @@ class FlightPlots {
     static AXIS_FONT = { size: 14, weight: 700 };
     /** Visible pages that hide the Leaflet controls while open (each restores them itself on close). */
     static CONTROL_HIDING_PAGES = '.logbook-page.visible, .config-editor-page.visible, .data-status-page.visible, .checklist-page.visible';
+    static FETCH_TIMEOUT_MS = 15000;
+    /** IndexedDB open/delete can hang (CLAUDE.md "IDB transaction hang"): give up and run without the cache. */
+    static STORE_TIMEOUT_MS = 10000;
 
     constructor() {
         this._layout = FlightPlotsData.loadLayout();   // the user's layout; what gets saved
@@ -33,9 +40,17 @@ class FlightPlots {
         this._readoutT = null;
         this._name = null;
         this._listed = new Map();                      // name -> size_bytes from the last listing
-        this._listing = null;
+        this._listing = null;                          // listed entries (eligible names only)
         this._token = 0;                               // bumped by open()/hide(): stale loads are dropped
-        this._listToken = 0;
+        this._listToken = 0;                           // bumped by show()/open()/hide(): stops the cache work
+        this._store = null;                            // FlightNormalStore, or null when running without the cache
+        this._storeReady = null;                       // promise of the above (one open attempt at a time)
+        this._cache = null;                            // FlightNormalCache over _store
+        this._records = [];                            // cache records of the listed files
+        this._model = null;                            // the fitted normal, or null
+        this._modelInfo = null;                        // FlightNormalCache.model() result; null until fitted
+        this._syncing = null;                          // the running cache pipeline: only one at a time
+        this._maintenance = [];
         this._buildDOM();
     }
 
@@ -65,6 +80,8 @@ class FlightPlots {
     async open(name) {
         this._makeVisible();
         const tok = ++this._token;
+        this._listToken++;                     // stop the list's cache work: this file is wanted now
+        this._closeMaintenance();
         this._closePicker();
         this._destroyCharts();
         this._data = null;
@@ -81,22 +98,15 @@ class FlightPlots {
         this._showMessage('Loading ' + name + '…', false);
         let text;
         try {
-            const resp = await fetch(FlightPlots.BASE_URL + encodeURIComponent(name),
-                { signal: AbortSignal.timeout(15000) });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const len = Number(resp.headers && resp.headers.get && resp.headers.get('Content-Length'));
-            if (len > FlightPlotsData.MAX_BYTES) {
-                try { if (resp.body && resp.body.cancel) resp.body.cancel(); } catch { /* ignore */ }
-                if (tok === this._token) tooBig();
-                return;
+            text = await this._fetchText(name);
+        } catch (e) {
+            if (tok === this._token) {
+                if (e && e.code === 'too-big') tooBig();
+                else this._showMessage('Couldn\'t open ' + name);
             }
-            text = await resp.text();
-        } catch {
-            if (tok === this._token) this._showMessage('Couldn\'t open ' + name);
             return;
         }
         if (tok !== this._token) return;
-        if (text.length > FlightPlotsData.MAX_BYTES) { tooBig(); return; }
         let data;
         try {
             data = FlightPlotsData.parseCsv(text);
@@ -123,7 +133,13 @@ class FlightPlots {
     hide() {
         if (!this._el.classList.contains('visible')) return;   // not open: leave the map controls to whoever hid them
         this._token++;
-        this._listToken++;
+        this._listToken++;                     // the cache pipeline stops before its next file
+        this._closeMaintenance();
+        this._list.clear();
+        this._list.setProgress(null);
+        this._records = [];                    // the stored records come back from IndexedDB on the next show()
+        this._model = null;
+        this._modelInfo = null;
         this._closePicker();
         this._destroyCharts();
         this._data = null;
@@ -136,6 +152,28 @@ class FlightPlots {
         // Another page that hides the map controls may still be open (e.g. the logbook behind PLOT ENGINE DATA).
         const other = [...document.querySelectorAll(FlightPlots.CONTROL_HIDING_PAGES)].some(e => e !== this._el);
         if (!other) this._setMapControlsVisible(true);
+    }
+
+    /**
+     * Text of one flight file from the flights server. Throws on a bad name, an HTTP error or a
+     * timeout; an Error with code 'too-big' when the Content-Length or the text exceeds MAX_BYTES
+     * (the body is cancelled unread when the length is known). Shared by open() and the cache.
+     */
+    async _fetchText(name) {
+        if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name)) throw new Error('bad name');
+        const tooBig = () => { const e = new Error('too large'); e.code = 'too-big'; return e; };
+        const resp = await fetch(FlightPlots.BASE_URL + encodeURIComponent(name),
+            { signal: AbortSignal.timeout(FlightPlots.FETCH_TIMEOUT_MS) });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const len = Number(resp.headers && resp.headers.get && resp.headers.get('Content-Length'));
+        if (len > FlightPlotsData.MAX_BYTES) {
+            try { if (resp.body && resp.body.cancel) resp.body.cancel(); } catch { /* ignore */ }
+            throw tooBig();
+        }
+        const text = await resp.text();
+        if (typeof text !== 'string') throw new Error('not text');
+        if (text.length > FlightPlotsData.MAX_BYTES) throw tooBig();
+        return text;
     }
 
     // ========== DOM ==========
@@ -157,7 +195,7 @@ class FlightPlots {
     _buildDOM() {
         const el = this._el = this._el_('div', 'logbook-page fp-page');
         const header = this._el_('div', 'logbook-header');
-        this._titleEl = this._el_('span', 'logbook-title fp-title', 'Flight Data');
+        this._titleEl = this._el_('span', 'logbook-title fp-title', 'Flight data');
         // Plot controls live in the title bar (compact layout for landscape, Dana 2026-12-10).
         this._toolsEl = this._el_('div', 'fp-tools');
         this._toolsEl.append(
@@ -172,10 +210,14 @@ class FlightPlots {
         const close = this._el_('button', 'btn-close logbook-close fp-close', '✕');
         close.type = 'button';
         wireIsolatedTap(close, () => this.hide());
-        actions.append(this._addChartBtn, close);
+        this._listEl = this._el_('div', 'fp-list');
+        this._list = new FlightPlotsList(this._listEl, {
+            onOpen: (name) => this.open(name),
+            onMaintenance: () => this._openMaintenance(),
+        });
+        actions.append(this._list.maintenanceButton, this._addChartBtn, close);
         header.append(this._toolsEl, this._titleEl, actions);
 
-        this._listEl = this._el_('div', 'logbook-body fp-list');
         this._msgEl = this._el_('div', 'fp-msg-view');
         this._msgTextEl = this._el_('div', 'logbook-empty fp-message');
         this._msgBackEl = this._button('logbook-btn fp-back', 'Back', () => this._backToList());
@@ -198,7 +240,8 @@ class FlightPlots {
         this._plotEl.style.display = view === 'plot' ? '' : 'none';
         this._toolsEl.style.display = view === 'plot' ? '' : 'none';
         this._addChartBtn.style.display = view === 'plot' ? '' : 'none';
-        if (view !== 'plot') this._titleEl.textContent = 'Flight Data';
+        this._list.maintenanceButton.style.display = view === 'list' ? '' : 'none';
+        if (view !== 'plot') this._titleEl.textContent = 'Flight data';
     }
 
     _showMessage(text, withBack = true) {
@@ -218,55 +261,179 @@ class FlightPlots {
     }
 
     // ========== List ==========
+    // Ruling 3: render at once from the listing and the stored records, then sync (with progress),
+    // then fit the normal, then recount the marks, re-rendering after each stage. Every stage stops
+    // when hide() or open() bumps _listToken; only one pipeline runs at a time.
+
+    _recordingName() {
+        const rec = window.app && window.app.flightRecorder;
+        return rec && rec.recording ? rec.fileName : null;
+    }
+
+    /** Listing entries the list may show: recordings only, no traffic logs, not the file being recorded. */
+    _eligible(items) {
+        const skip = this._recordingName();
+        return items.filter((it) => it && typeof it.name === 'string' && FlightPlots.RECORDING_RE.test(it.name)
+            && !FlightPlots.TRAFFIC_RE.test(it.name) && it.name !== skip);
+    }
+
+    _maintSeed() {
+        return (typeof CockpitConfig !== 'undefined' && CockpitConfig.aircraft) ? CockpitConfig.aircraft('maintenance_log') : undefined;
+    }
+
+    _renderList() {
+        this._list.render(this._listing || [], this._records, this._modelInfo, this._maintenance);
+    }
 
     async _loadList() {
         const tok = ++this._listToken;
-        if (this._listing) this._renderList(this._listing);
-        else { this._listEl.textContent = ''; this._listEl.appendChild(this._el_('div', 'logbook-empty', 'Loading…')); }
+        const live = () => tok === this._listToken;
+        this._maintenance = FlightMaintenanceLog.load(this._maintSeed());
+        if (this._listing) this._renderList();
+        else this._list.setMessage('Loading…');
         let items;
         try {
-            const resp = await fetch(FlightPlots.BASE_URL + 'list', { signal: AbortSignal.timeout(15000) });
+            const resp = await fetch(FlightPlots.BASE_URL + 'list', { signal: AbortSignal.timeout(FlightPlots.FETCH_TIMEOUT_MS) });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             items = await resp.json();
             if (!Array.isArray(items)) throw new Error('bad list');
         } catch {
-            if (tok !== this._listToken) return;
-            this._listEl.textContent = '';
-            this._listEl.appendChild(this._el_('div', 'logbook-empty', 'Couldn\'t load the flight list'));
+            if (live()) this._list.setMessage('Couldn\'t load the flight list');
+            return;                                      // never sync without a listing: it would empty the cache
+        }
+        if (!live()) return;
+        this._listing = this._eligible(items);
+        this._listed = new Map(this._listing.map((it) => [it.name, it.size_bytes]));
+        this._renderList();
+        while (this._syncing) {                          // one pipeline at a time: let a cancelled one finish
+            try { await this._syncing; } catch { /* its own failure */ }
+            if (!live()) return;
+        }
+        const run = this._runCache(items, live);
+        this._syncing = run;
+        try { await run; } finally { if (this._syncing === run) this._syncing = null; }
+    }
+
+    async _runCache(items, live) {
+        const store = await this._openStore();
+        if (!live()) return;
+        if (!store) {
+            this._records = [];
+            this._model = null;
+            this._modelInfo = { model: null, airborne: 0, reason: 'nocache' };
+            this._renderList();
             return;
         }
-        if (tok !== this._listToken) return;
-        this._listing = items;
-        this._renderList(items);
-    }
-
-    _renderList(items) {
-        const rec = window.app && window.app.flightRecorder;
-        const skip = rec && rec.recording ? rec.fileName : null;
-        this._listed = new Map();
-        this._listEl.textContent = '';
-        let n = 0;
-        for (const it of items) {
-            const name = it && it.name;
-            if (typeof name !== 'string' || !FlightPlots.RECORDING_RE.test(name) || FlightPlots.TRAFFIC_RE.test(name)
-                || name === skip) continue;
-            this._listed.set(name, it.size_bytes);
-            n++;
-            const row = this._button('logbook-entry fp-row', '', () => this.open(name));
-            const label = this._el_('span', 'fp-row-name', name);
-            const meta = this._el_('span', 'fp-row-meta', this._meta(it));
-            row.append(label, meta);
-            this._listEl.appendChild(row);
+        try {
+            this._records = await store.getAll();
+            if (!live()) return;
+            this._renderList();
+            const records = await this._cache.sync(items, {
+                skipName: this._recordingName(),
+                onProgress: (done, total) => { if (live()) this._list.setProgress(done, total); },
+                isCancelled: () => !live(),
+            });
+            if (!live()) return;
+            this._list.setProgress(null);
+            this._records = records;
+            const info = FlightNormalCache.model(records);
+            this._model = info.model;
+            this._modelInfo = info;
+            this._renderList();                          // marks of an older model show greyed
+            await this._cache.recount(records, info.model, EngineLimits.limits(), () => !live());
+            if (!live()) return;
+            this._renderList();
+        } catch {
+            // The store failed mid-way (closed by another version, quota, …): drop it and carry on without it.
+            this._dropStore();
+            if (!live()) return;
+            this._list.setProgress(null);
+            this._model = null;
+            this._modelInfo = { model: null, airborne: 0, reason: 'nocache' };
+            this._renderList();
         }
-        if (!n) this._listEl.appendChild(this._el_('div', 'logbook-empty', 'No recorded flights'));
     }
 
-    _meta(it) {
-        const parts = [];
-        if (Number.isFinite(it.size_bytes)) parts.push((it.size_bytes / 1048576).toFixed(1) + ' MB');
-        const d = Number.isFinite(it.modified_ms) ? new Date(it.modified_ms) : null;
-        if (d && Number.isFinite(d.getTime())) parts.push(d.toISOString().slice(0, 16).replace('T', ' ') + 'Z');
-        return parts.join('  ');
+    _openStore() {
+        if (!this._storeReady) {
+            this._storeReady = this._tryOpenStore().then((store) => {
+                if (!store) this._storeReady = null;     // try again on the next show()
+                return store;
+            });
+        }
+        return this._storeReady;
+    }
+
+    _withTimeout(promise, what) {
+        let t;
+        const timeout = new Promise((_, reject) => {
+            t = setTimeout(() => reject(new Error(what + ' timed out')), FlightPlots.STORE_TIMEOUT_MS);
+        });
+        return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+    }
+
+    /**
+     * Ruling 2: a VersionError (an older APK installed over a newer one) deletes the database and
+     * tries once more; any other failure, or a second one, runs without the cache (null).
+     */
+    async _tryOpenStore() {
+        if (typeof FlightNormalStore === 'undefined') return null;
+        const attempt = async () => {
+            const store = new FlightNormalStore();
+            await this._withTimeout(store.open(), 'IndexedDB open');
+            return store;
+        };
+        let store = null;
+        try {
+            store = await attempt();
+        } catch (e) {
+            if (!(e && e.name === 'VersionError')) return null;
+            try {
+                await this._withTimeout(new Promise((resolve, reject) => {
+                    const req = indexedDB.deleteDatabase(FlightNormalStore.DB_NAME);
+                    req.onsuccess = () => resolve();
+                    req.onerror = () => reject(req.error || new Error('IndexedDB delete failed'));
+                }), 'IndexedDB delete');
+                store = await attempt();
+            } catch {
+                return null;
+            }
+        }
+        this._store = store;
+        this._cache = new FlightNormalCache(store, (n) => this._fetchText(n));
+        return store;
+    }
+
+    _dropStore() {
+        try { if (this._store) this._store.close(); } catch { /* already closed */ }
+        this._store = null;
+        this._cache = null;
+        this._storeReady = null;
+    }
+
+    // ========== Maintenance log ==========
+
+    _openMaintenance() {
+        this._closeMaintenance();
+        const view = this._maintEl = this._el_('div', 'fp-maint-view');
+        const head = this._el_('div', 'fp-maint-head');
+        head.append(this._el_('span', 'fp-maint-title', 'Maintenance log'),
+            this._button('fp-maint-done', 'Done', () => this._closeMaintenance()));
+        const body = this._el_('div', 'fp-maint-body');
+        view.append(head, body);
+        this._el.appendChild(view);
+        this._maintEditor = new FlightMaintenanceEditor(body, {
+            seed: this._maintSeed(),
+            onChange: (list) => { this._maintenance = list; this._renderList(); },
+        });
+        this._maintEditor.open();
+    }
+
+    _closeMaintenance() {
+        if (this._maintEditor) this._maintEditor.close();
+        this._maintEditor = null;
+        if (this._maintEl) this._maintEl.remove();
+        this._maintEl = null;
     }
 
     // ========== Charts ==========
@@ -321,13 +488,16 @@ class FlightPlots {
         for (const side of ['left', 'right']) {
             const axis = this._el_('div', 'fp-axis fp-axis-' + side);
             axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
+            const yAxis = side === 'left' ? 'yLeft' : 'yRight';
+            let other = 0;   // non-cylinder readings before this one on the axis (FlightPlotsData.color)
             for (const name of shown[side]) {
+                const colour = FlightPlotsData.color(name, yAxis, FlightPlotsData.isCylinder(name) ? 0 : other++);
                 // The chips are the chart's legend. Every line is solid (dashes looked jittery on
                 // noisy data, Dana 2026-12-13); the "Right:" group tells which axis a reading uses.
                 const chip = this._button('fp-chip', name, () => this._removeReading(i, side, name));
                 // Inline hex on purpose: the chip must match its Chart.js line, and Chart.js can't
                 // read CSS variables (CLAUDE.md Chart.js colours). The colours are fixed, not file data.
-                chip.style.borderColor = FlightPlotsData.color(name);
+                chip.style.borderColor = colour;
                 axis.appendChild(chip);
             }
             axis.appendChild(this._button('fp-add fp-add-' + side, '+', () => this._openPicker(i, side)));
@@ -349,9 +519,11 @@ class FlightPlots {
 
     _datasets(names, axisId) {
         const width = this._chartsEl.clientWidth || 1000;
+        let other = 0;
         return names.map(name => {
+            const colour = FlightPlotsData.color(name, axisId, FlightPlotsData.isCylinder(name) ? 0 : other++);
             return {
-                label: name, fpName: name, data: this._points(name, this._range.min, this._range.max, width), borderColor: FlightPlotsData.color(name), borderWidth: 2,
+                label: name, fpName: name, data: this._points(name, this._range.min, this._range.max, width), borderColor: colour, borderWidth: 2,
                 pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: []
             };
         });

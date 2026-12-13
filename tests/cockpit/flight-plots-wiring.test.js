@@ -31,6 +31,14 @@ describe('index.html script order', () => {
         expect(data).toBeGreaterThan(chart);
         expect(page).toBeGreaterThan(data);
     });
+    it('loads flight-plots-list.js after the normal/maintenance scripts and before flight-plots.js', () => {
+        const html = readFileSync('web/index.html', 'utf8');
+        const at = (f) => html.indexOf('./cockpit/' + f);
+        expect(at('flight-plots-list.js')).toBeGreaterThan(at('flight-maintenance.js'));
+        expect(at('flight-plots-list.js')).toBeGreaterThan(at('flight-normal-store.js'));
+        expect(at('flight-plots-list.js')).toBeLessThan(at('flight-plots.js'));
+        expect(html.indexOf('./shared/engine-limits.js')).toBeLessThan(at('flight-plots.js'));
+    });
 });
 
 describe('MORE menu and app', () => {
@@ -54,10 +62,10 @@ describe('MORE menu and app', () => {
         expect(block).toMatch(/\bflightPlots: this\.flightPlots,/);
         expect(app.indexOf('this.flightPlots = new FlightPlots();')).toBeLessThan(start);
     });
-    it('version is at least v13.30 (the release that added Flight Data)', () => {
+    it('version is at least v13.43 (the release with the trend panel and sortable list)', () => {
         const m = /FLYTAB_VERSION = 'v(\d+)\.(\d+)'/.exec(readFileSync('web/app.js', 'utf8'));
         expect(m).not.toBeNull();
-        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1330);   // build.sh's versionCode
+        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1343);   // build.sh's versionCode
     });
 });
 

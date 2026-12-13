@@ -9,6 +9,12 @@ const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
 globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
+globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
+globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
+globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
+Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-normal-store.js', 'utf8') + '\nreturn { FlightNormalStore, FlightNormalCache };')());
+Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-maintenance.js', 'utf8') + '\nreturn { FlightMaintenanceLog, FlightMaintenanceEditor };')());
+globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
 const FlightRecorder = load('web/cockpit/flight-recorder.js', 'FlightRecorder');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
@@ -82,7 +88,8 @@ describe('FlightPlots page', () => {
         await fp.show(); await flush();
         const rows = q('.fp-row');
         expect(rows).toHaveLength(1);
-        expect(rows[0].textContent).toContain('20261207_KLKR-KLKR.csv');
+        expect(rows[0].dataset.name).toBe('20261207_KLKR-KLKR.csv');
+        expect(rows[0].textContent).toContain('KLKR');
         expect(rows[0].textContent).not.toContain('..');
     });
 
@@ -96,6 +103,20 @@ describe('FlightPlots page', () => {
         expect(c0.options.scales.yLeft.display).toBe(true);
         expect(c0.config.type).toBe('line');
         expect(fetchMock).toHaveBeenCalledWith('http://localhost:9090/flights/20261207_KLKR-KLKR.csv', expect.anything());
+    });
+
+    it('line colours: cylinders fixed, the first other reading charcoal (left) or slate (right), the next from the palette', async () => {
+        localStorage.flytab_plot_layout = JSON.stringify([{ left: ['CHT 1', 'RPM', 'EGT 2'], right: ['CHT 3', 'RPM'] }]);
+        files['20261207_KLKR-KLKR.csv'] = csv(HDR, [row(0), row(1), row(2), row(3)]);
+        await fp.open('20261207_KLKR-KLKR.csv');
+        const ds = Object.fromEntries(StubChart.instances[0].config.data.datasets.map((d) => [d.label + '|' + d.yAxisID, d.borderColor]));
+        expect(ds['CHT 1|yLeft']).toBe('#1b64be');
+        expect(ds['EGT 2|yLeft']).toBe('#d4570f');
+        expect(ds['RPM|yLeft']).toBe('#15181d');
+        expect(ds['CHT 3|yRight']).toBe('#008a6e');
+        expect(ds['RPM|yRight']).toBe('#7c8796');
+        const chips = q('.fp-chip').map((c) => c.style.borderColor);
+        expect(chips).toHaveLength(5);
     });
 
     it('every chart gives its y axes the same fixed width so the time axes line up', async () => {
@@ -318,7 +339,7 @@ describe('FlightPlots page', () => {
         await flush();
         await fp.show();
         release(); await a; await flush();
-        expect(StubChart.instances).toHaveLength(0);
+        expect(StubChart.instances.filter((c) => c.config.type === 'line')).toHaveLength(0);
         expect(fp._data).toBeNull();
         expect(q('.fp-row')).toHaveLength(1);
         expect(page().querySelector('.fp-plot').style.display).toBe('none');
@@ -353,7 +374,7 @@ describe('FlightPlots page', () => {
         click(q('.fp-zoom-in')[0]);
         giveScales();
         const before = fp._range.min;
-        const canvas = q('canvas')[0];
+        const canvas = q('canvas.fp-canvas')[0];
         ptr(canvas, 'pointerdown', 100, 50);
         ptr(canvas, 'pointermove', 80, 50);   // finger left 20 px -> range moves later
         ptr(canvas, 'pointerup', 80, 50);
@@ -367,7 +388,7 @@ describe('FlightPlots page', () => {
     it('a tap sets the readout only inside the chart area', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
         giveScales();
-        const canvas = q('canvas')[0];
+        const canvas = q('canvas.fp-canvas')[0];
         ptr(canvas, 'pointerdown', 50, 5); ptr(canvas, 'pointerup', 50, 5);   // legend area
         expect(fp._readoutT).toBeNull();
         ptr(canvas, 'pointerdown', 50, 50); ptr(canvas, 'pointerup', 50, 50);
