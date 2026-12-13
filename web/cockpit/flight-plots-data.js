@@ -95,6 +95,25 @@ class FlightPlotsData {
     /** Rows are 2 s apart (1-4 s in 99.8% of 117k steps over 115 recordings); a longer step is a gap. */
     static GAP_MS = 5000;
 
+    /**
+     * Lowest and highest finite value of the named readings over the whole flight, or null if
+     * there is none. Used as each y axis's range, so zooming and panning change only the time
+     * scale, never the vertical one (Dana 2026-12-13).
+     */
+    static extent(columns, names) {
+        let min = Infinity, max = -Infinity;
+        for (const name of names) {
+            const col = columns[name];
+            if (!col) continue;
+            for (let i = 0; i < col.length; i++) {
+                const v = col[i];
+                if (v < min) min = v;   // NaN compares false both ways, so gaps are skipped
+                if (v > max) max = v;
+            }
+        }
+        return min <= max ? { min, max } : null;
+    }
+
     /** First index with times[i] >= ms (times.length if none). */
     static lowerBound(times, ms) {
         let lo = 0, hi = times.length;

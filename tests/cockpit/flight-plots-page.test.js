@@ -136,7 +136,7 @@ describe('FlightPlots page', () => {
         await fp2.open('20261207_KLKR-KLKR.csv');
         const rpm = StubChart.instances[0].config.data.datasets.find((d) => d.label === 'RPM');
         expect(rpm.yAxisID).toBe('yRight');
-        expect(rpm.borderDash).toEqual([6, 4]);
+        expect(rpm.borderDash).toEqual([]);   // solid: dashes looked jittery on noisy data (Dana 2026-12-13)
     });
 
     it('at most 4 charts', async () => {

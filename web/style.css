@@ -13428,7 +13428,6 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fp-axis { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .fp-axis-label { color: var(--text-secondary); font-size: var(--text-xs); font-weight: 800; }
 .fp-chip { min-height: var(--touch-min, 56px); padding: 0 12px; border: 3px solid var(--border); border-radius: 28px; background: var(--bg-surface); color: var(--text-primary); font-size: var(--text-sm); font-weight: 700; }
-.fp-chip-right { border-style: dashed; }
 .fp-chip::after { content: ' \00d7'; color: var(--text-secondary); }
 .fp-add, .fp-remove-chart { min-width: var(--touch-min, 56px); min-height: var(--touch-min, 56px); border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); color: var(--text-primary); font-size: var(--text-xl); font-weight: 700; }
 .fp-remove-chart { margin-left: auto; }

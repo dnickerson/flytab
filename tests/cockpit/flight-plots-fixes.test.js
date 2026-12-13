@@ -221,14 +221,15 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
         expect(page().querySelector('.fp-toolbar')).toBeNull();
     });
 
-    it('no Chart.js legend (the chips are the legend); right-axis chips are dashed', async () => {
+    it('no Chart.js legend (the chips are the legend); every chip and line is solid', async () => {
         await fp.open('a.csv');
         expect(StubChart.instances[0].options.plugins.legend.display).toBe(false);
         fp._addReading(0, 'right', 'RPM');
         const right = q('.fp-block')[0].querySelector('.fp-axis-right .fp-chip');
         expect(right.textContent).toBe('RPM');
-        expect(right.classList.contains('fp-chip-right')).toBe(true);
-        expect(q('.fp-block')[0].querySelector('.fp-axis-left .fp-chip').classList.contains('fp-chip-right')).toBe(false);
+        expect(right.classList.contains('fp-chip-right')).toBe(false);
+        expect(right.closest('.fp-axis-right')).not.toBeNull();   // the axis is told by the "Right:" group
+        expect(StubChart.instances.at(-1).config.data.datasets.every((d) => d.borderDash.length === 0)).toBe(true);
     });
 
     it('time labels only under the bottom chart, also after adding and removing charts', async () => {
@@ -243,8 +244,8 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
         expect(shown()).toEqual([false, true]);
     });
 
-    it('CSS: dashed right-axis chips', () => {
-        expect(readFileSync('web/style.css', 'utf8')).toMatch(/\.fp-chip-right\s*\{[^}]*border-style:\s*dashed/);
+    it('CSS: no dashed right-axis chips', () => {
+        expect(readFileSync('web/style.css', 'utf8')).not.toMatch(/\.fp-chip-right/);
     });
 });
 
@@ -262,5 +263,39 @@ describe('close button (tablet 2026-12-10)', () => {
         const end = t('touchend', 10);
         expect(end.defaultPrevented).toBe(true);
         expect(page().classList.contains('visible')).toBe(false);
+    });
+});
+
+describe('fixed vertical scale (Dana 2026-12-13: zooming must not re-fit the y axis)', () => {
+    it('extent: lowest and highest finite value of the named readings over the whole flight', () => {
+        const columns = { a: Float64Array.from([5, NaN, -2, 9]), b: Float64Array.from([NaN, 12, 3, NaN]), c: Float64Array.from([NaN, NaN]) };
+        expect(F.extent(columns, ['a'])).toEqual({ min: -2, max: 9 });
+        expect(F.extent(columns, ['a', 'b'])).toEqual({ min: -2, max: 12 });
+        expect(F.extent(columns, ['c'])).toBeNull();
+        expect(F.extent(columns, [])).toBeNull();
+        expect(F.extent(columns, ['missing'])).toBeNull();
+    });
+
+    it('both axes span the whole flight and stay put through zoom and pan', async () => {
+        const rows = ['Zulu_Time,date,RPM,CHT 1,EGT 1'];
+        // CHT climbs 300 -> 449 over 10 min; RPM swings 2000 -> 2598
+        for (let i = 0; i < 300; i++) rows.push(new Date(at(i * 2)).toISOString().slice(11, 19) + `,2026-12-07,${2000 + 2 * i},${300 + i / 2},1400`);
+        files['long.csv'] = rows.join('\n');
+        await fp.open('long.csv');
+        fp._addReading(0, 'right', 'RPM');
+        const chart = () => fp._charts[0];
+        const y = () => {
+            const s = chart().options.scales;
+            return [s.yLeft.suggestedMin, s.yLeft.suggestedMax, s.yRight.suggestedMin, s.yRight.suggestedMax];
+        };
+        const whole = [300, 449.5, 2000, 2598];
+        expect(y()).toEqual(whole);
+        fp._setRange({ min: at(0), max: at(60) });        // zoom to the first minute (CHT 300-315 only)
+        expect(y()).toEqual(whole);
+        fp._setRange({ min: at(500), max: at(560) });     // pan to the end
+        expect(y()).toEqual(whole);
+        fp._reset();
+        expect(y()).toEqual(whole);
+        expect(fp._charts[1].options.scales.yLeft.suggestedMin).toBe(1400);   // EGT chart: its own readings
     });
 });

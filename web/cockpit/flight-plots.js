@@ -323,9 +323,9 @@ class FlightPlots {
             const axis = this._el_('div', 'fp-axis fp-axis-' + side);
             axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
             for (const name of shown[side]) {
-                // right-axis chips are dashed like their lines: the chips are the chart's legend
-                const chip = this._button('fp-chip' + (side === 'right' ? ' fp-chip-right' : ''), name,
-                    () => this._removeReading(i, side, name));
+                // The chips are the chart's legend. Every line is solid (dashes looked jittery on
+                // noisy data, Dana 2026-12-13); the "Right:" group tells which axis a reading uses.
+                const chip = this._button('fp-chip', name, () => this._removeReading(i, side, name));
                 // Inline hex on purpose: the chip must match its Chart.js line, and Chart.js can't
                 // read CSS variables (CLAUDE.md Chart.js colours). The colours are fixed, not file data.
                 chip.style.borderColor = FlightPlotsData.color(name);
@@ -348,12 +348,12 @@ class FlightPlots {
         return FlightPlotsData.linePoints(this._data.times, this._data.columns[name], min, max, width);
     }
 
-    _datasets(names, axisId, dashed) {
+    _datasets(names, axisId) {
         const width = this._chartsEl.clientWidth || 1000;
         return names.map(name => {
             return {
                 label: name, fpName: name, data: this._points(name, this._range.min, this._range.max, width), borderColor: FlightPlotsData.color(name), borderWidth: 2,
-                pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: dashed ? [6, 4] : []
+                pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: []
             };
         });
     }
@@ -391,9 +391,16 @@ class FlightPlots {
             }
         };
         const fixWidth = (scale) => { scale.width = FlightPlots.Y_AXIS_WIDTH; };
+        // Each y axis spans its readings over the whole flight. The visible points are always a
+        // subset, so suggestedMin/Max fix the scale through zoom and pan, while Chart.js still
+        // rounds it out to tidy tick values (Dana 2026-12-13: zooming must not re-fit the y axis).
+        const yRange = (names) => {
+            const e = FlightPlotsData.extent(this._data.columns, names);
+            return e ? { suggestedMin: e.min, suggestedMax: e.max } : {};
+        };
         this._charts[i] = new Chart(canvas, {
             type: 'line',
-            data: { datasets: [...this._datasets(shown.left, 'yLeft', false), ...this._datasets(shown.right, 'yRight', true)] },
+            data: { datasets: [...this._datasets(shown.left, 'yLeft'), ...this._datasets(shown.right, 'yRight')] },
             options: {
                 animation: false, parsing: false, normalized: true, spanGaps: false,
                 events: [],   // no Chart.js hover work per touch: FlyTab's pointer handlers do all input
@@ -411,9 +418,9 @@ class FlightPlots {
                             callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
                                 ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)
                         } },
-                    yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth,
+                    yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth, ...yRange(shown.left),
                         ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } },
-                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth,
+                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth, ...yRange(shown.right),
                         ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } }
                 }
             },
