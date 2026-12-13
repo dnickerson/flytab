@@ -117,6 +117,27 @@ class FlightPlotsData {
         return out;
     }
 
+    /**
+     * The recording's row step: median step between consecutive rows (mean of the middle two
+     * for an even count), clamped to [1000, 4000] ms; 1000 with fewer than 2 rows. Recordings
+     * before late November 2026 are 0.5 Hz, later ones 1 Hz (ruling R7).
+     */
+    static rowStepMs(times) {
+        const n = times.length;
+        if (n < 2) return 1000;
+        const steps = new Float64Array(n - 1);
+        for (let i = 1; i < n; i++) steps[i - 1] = times[i] - times[i - 1];
+        steps.sort();
+        const m = steps.length, h = m >> 1;
+        const med = m % 2 ? steps[h] : (steps[h - 1] + steps[h]) / 2;
+        return Math.min(4000, Math.max(1000, med));
+    }
+
+    /** Half the rows a window of windowMs holds at stepMs: every count threshold on a time window. */
+    static halfWindowCount(stepMs, windowMs) {
+        return Math.ceil(windowMs / 2 / stepMs);
+    }
+
     static MIN_SPAN_MS = 30000;
     /** Rows are 2 s apart (1-4 s in 99.8% of 117k steps over 115 recordings); a longer step is a gap. */
     static GAP_MS = 5000;

@@ -1,7 +1,7 @@
 /**
  * FlightNormal: pure maths for the learned "normal" cylinder temperatures (no DOM).
- * Turns a parsed flight (FlightPlotsData.parseCsv) into feature rows: radio-spike and
- * altitude-glitch filters, trailing means, and which rows qualify for the fit.
+ * Turns a parsed flight (FlightPlotsData.parseCsv) into feature rows: radio-spike filter,
+ * GPS-glitch mask, trailing means, and which rows qualify for the fit.
  * Uses FlightPlotsData.trailingMean at call time, so FlightPlotsData must be loaded first.
  */
 class FlightNormal {
@@ -46,23 +46,33 @@ class FlightNormal {
     }
 
     /**
-     * Altitude with glitches removed (new array). A jump of more than 2000 ft that is back within
-     * 2000 ft of the pre-jump value inside 4 s is a bad reading: rows [i, j) become NaN.
+     * GPS glitch rows (ruling R8): 1 = masked. Scans left to right keeping ref = the last finite
+     * altitude not masked. Row i starts a glitch when |alt[i] - ref| > 2000 ft and some j > i with
+     * times[j] - times[i] <= 15 s is back within 2000 ft of ref (the first such j): rows [i, j) are
+     * masked and the scan resumes at j, so a second jump inside [i, j) is part of the same glitch.
+     * A jump that does not come back in 15 s is a real change and becomes the new ref.
      */
-    static filterAltGlitch(times, alt) {
+    static gpsGlitchMask(times, alt) {
         const n = times.length;
-        const out = Float64Array.from(alt);
-        for (let i = 1; i < n; i++) {
-            if (!(Math.abs(alt[i] - alt[i - 1]) > 2000)) continue;
-            for (let j = i + 1; j < n && times[j] - times[i] <= 4000; j++) {
-                if (Math.abs(alt[j] - alt[i - 1]) <= 2000) {
-                    for (let k = i; k < j; k++) out[k] = NaN;
-                    i = j - 1;
-                    break;
+        const mask = new Uint8Array(n);
+        let ref = NaN;
+        for (let i = 0; i < n; i++) {
+            const a = alt[i];
+            if (!Number.isFinite(a)) continue;
+            if (Number.isFinite(ref) && Math.abs(a - ref) > 2000) {
+                let j = -1;
+                for (let k = i + 1; k < n && times[k] - times[i] <= 15000; k++) {
+                    if (Math.abs(alt[k] - ref) <= 2000) { j = k; break; }   // NaN fails
+                }
+                if (j >= 0) {
+                    for (let k = i; k < j; k++) mask[k] = 1;
+                    i = j - 1;                    // row j is then read as a normal row
+                    continue;
                 }
             }
+            ref = a;
         }
-        return out;
+        return mask;
     }
 
     /**
@@ -72,19 +82,27 @@ class FlightNormal {
      * REF / SCALE. Y is raw (deg F). q[i] = 1 for a
      * qualifying row (speed > 70, RPM > 1800, all features finite, all outputs finite and
      * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. A missing column is NaN,
-     * so no row qualifies.
+     * so no row qualifies. MP and fuel flow 0 are missing; in GPS-glitch rows altitude and speed
+     * are missing (for the means, the speed tests and maxSpeed).
      */
     static rows(data) {
         const FPD = FlightPlotsData;
         const times = data.times;
         const n = times.length;
         const get = (name) => data.columns[name] || new Float64Array(n).fill(NaN);
-        const rpm = get('RPM'), ff = get('Fuel Flow'), spd = get('speed_kts'), carb = get('Carb Temp');
-        const mp = FlightNormal.filterRadioMp(times, get('MP'), rpm, ff);
-        const alt = FlightNormal.filterAltGlitch(times, get('altitude_ft'));
+        // MP or fuel flow 0 is a missing reading (the recorder writes 0), ruling R9
+        const zeroNaN = (c) => Float64Array.from(c, (v) => (v === 0 ? NaN : v));
+        const rpm = get('RPM'), ff = zeroNaN(get('Fuel Flow')), carb = get('Carb Temp');
+        const mp = FlightNormal.filterRadioMp(times, zeroNaN(get('MP')), rpm, ff);
+        // GPS glitch rows: altitude and speed are both missing there (ruling R8)
+        const glitch = FlightNormal.gpsGlitchMask(times, get('altitude_ft'));
+        const alt = Float64Array.from(get('altitude_ft'), (v, i) => (glitch[i] ? NaN : v));
+        const spd = Float64Array.from(get('speed_kts'), (v, i) => (glitch[i] ? NaN : v));
 
-        const m60 = (c) => FPD.trailingMean(times, c, 60000, 30);
-        const m300 = (c) => FPD.trailingMean(times, c, 300000, 150);
+        // every count threshold is half the rows the window holds at this file's rate (ruling R7)
+        const step = FPD.rowStepMs(times);
+        const m60 = (c) => FPD.trailingMean(times, c, 60000, FPD.halfWindowCount(step, 60000));
+        const m300 = (c) => FPD.trailingMean(times, c, 300000, FPD.halfWindowCount(step, 300000));
         const MP60 = m60(mp), RPM60 = m60(rpm), FF60 = m60(ff), ALT60 = m60(alt), CARB60 = m60(carb), SPD60 = m60(spd);
         const MP300 = m300(mp), FF300 = m300(ff), SPD300 = m300(spd);
 
@@ -278,11 +296,15 @@ class FlightNormal {
 
     /**
      * Means of X and Y over the qualifying rows in (t - windowMs, t], row-major like rows.X / Y.
-     * NaN unless row i qualifies and the window holds at least minCount qualifying rows.
+     * NaN unless row i qualifies and the window holds at least minCount qualifying rows; minCount
+     * defaults to half the rows the window holds at the rows' rate (ruling R7).
      */
-    static windowMeans(rows, windowMs = 60000, minCount = 30) {
+    static windowMeans(rows, windowMs = 60000, minCount) {
         const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
         const { n, t, X, Y, q } = rows;
+        if (minCount === undefined) {
+            minCount = FlightPlotsData.halfWindowCount(FlightPlotsData.rowStepMs(t), windowMs);
+        }
         const xbar = new Float64Array(n * NT).fill(NaN), ybar = new Float64Array(n * NO).fill(NaN);
         const sumX = new Float64Array(NT), sumY = new Float64Array(NO);
         let left = 0, count = 0;
@@ -349,7 +371,8 @@ class FlightNormal {
         result.sums = FlightNormal.sumsOf(rows, rows.q);
         result.cruise = FlightNormal.sumsOf(rows, rows.cruise);
 
-        const wm = FlightNormal.windowMeans(rows, 60000, 30);
+        const half60 = FlightPlotsData.halfWindowCount(FlightPlotsData.rowStepMs(times), 60000);
+        const wm = FlightNormal.windowMeans(rows, 60000, half60);
         const kept = [];
         let last = -Infinity;
         for (let i = 0; i < rows.n; i++) {
@@ -362,8 +385,8 @@ class FlightNormal {
             last = rows.t[i];
         }
         const m = kept.length;
-        const oilT = FlightPlotsData.trailingMean(times, rows.oilT, 60000, 30);
-        const oilP = FlightPlotsData.trailingMean(times, rows.oilP, 60000, 30);
+        const oilT = FlightPlotsData.trailingMean(times, rows.oilT, 60000, half60);
+        const oilP = FlightPlotsData.trailingMean(times, rows.oilP, 60000, half60);
         const ser = { t: new Float64Array(m), xbar: new Float32Array(m * NT), ybar: new Float32Array(m * NO),
             oilT: new Float32Array(m), oilP: new Float32Array(m) };
         kept.forEach((i, k) => {

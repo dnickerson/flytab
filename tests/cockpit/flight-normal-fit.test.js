@@ -281,6 +281,17 @@ describe('windowMeans and residual60', () => {
         expect(wm.ybar[100 * NO + 6]).toBeCloseTo(want / 60, 9);
     });
 
+    it('the default minimum count is half the window at the rows\' rate (ruling R7): 15 at 0.5 Hz', () => {
+        const rows = synth(100, B);
+        rows.t = rows.t.map((t, i) => T0 + i * 2000);
+        const wm = N.windowMeans(rows);
+        expect(Number.isNaN(wm.ybar[13 * NO])).toBe(true);   // 14 rows
+        let want = 0;
+        for (let i = 0; i <= 14; i++) want += rows.Y[i * NO];
+        expect(wm.ybar[14 * NO]).toBeCloseTo(want / 15, 9);  // 15 rows
+        expect(N.windowMeans(rows, 60000, 30).ybar[14 * NO]).toBeNaN();   // an explicit count still wins
+    });
+
     it('custom window and minimum count', () => {
         const rows = synth(50, B);
         const wm = N.windowMeans(rows, 10000, 5);
@@ -312,7 +323,10 @@ describe('summarize', () => {
         data.times = data.times.map((t, i) => T0 + i * 1500 + (i % 3) * 300);
         const s = N.summarize(data);
         const rows = N.rows(data);
-        const wm = N.windowMeans(rows, 60000, 30);
+        // steps 1800, 1800, 900: median 1800 ms, so half a 60 s window is 17 rows (ruling R7)
+        const half = F.halfWindowCount(F.rowStepMs(data.times), 60000);
+        expect(half).toBe(17);
+        const wm = N.windowMeans(rows, 60000, half);
         expect(s.firstMs).toBe(data.times[0]);
         expect(s.lastMs).toBe(data.times[1199]);
         expect(s.airborne).toBe(true);
@@ -333,8 +347,8 @@ describe('summarize', () => {
         for (let k = 1; k < m; k++) expect(ser.t[k] - ser.t[k - 1]).toBeGreaterThanOrEqual(10000);
 
         // replay the keep rule by hand
-        const oilT = F.trailingMean(data.times, data.columns['Oil Temp'], 60000, 30);
-        const oilP = F.trailingMean(data.times, data.columns['Oil Pressure'], 60000, 30);
+        const oilT = F.trailingMean(data.times, data.columns['Oil Temp'], 60000, half);
+        const oilP = F.trailingMean(data.times, data.columns['Oil Pressure'], 60000, half);
         const kept = [];
         let last = -Infinity;
         for (let i = 0; i < rows.n; i++) {

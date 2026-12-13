@@ -89,17 +89,116 @@ describe('filterRadioMp', () => {
     });
 });
 
-describe('filterAltGlitch', () => {
-    it('8000 -> 0 -> 8000 over 1 s gives NaN at the 0', () => {
+describe('gpsGlitchMask (ruling R8)', () => {
+    const masked = (m) => Array.from(m).flatMap((v, i) => (v ? [i] : []));
+    it('8000 -> 0 -> 8000 over 1 s masks the 0, and the input is unchanged', () => {
         const alt = Float64Array.from([8000, 8000, 0, 8000, 8000]);
-        const out = N.filterAltGlitch(secs(5), alt);
-        expect(Array.from(out).map((v) => (Number.isNaN(v) ? 'nan' : v))).toEqual([8000, 8000, 'nan', 8000, 8000]);
+        const m = N.gpsGlitchMask(secs(5), alt);
+        expect(m).toBeInstanceOf(Uint8Array);
+        expect(Array.from(m)).toEqual([0, 0, 1, 0, 0]);
         expect(alt[2]).toBe(0);
     });
-    it('an 8000 -> 5500 step that stays down is kept', () => {
-        const alt = arr(30, (i) => (i < 10 ? 8000 : 5500));
-        const out = N.filterAltGlitch(secs(30), alt);
-        expect(Array.from(out)).toEqual(Array.from(alt));
+    it('an 8-row dropout (altitude and speed 0) is masked and rows() sees altitude and speed NaN there', () => {
+        const drop = (i) => i >= 350 && i < 358;
+        const data = make(400, {
+            'altitude_ft': (i) => (drop(i) ? 0 : 8000), 'speed_kts': (i) => (drop(i) ? 0 : 120),
+        });
+        expect(masked(N.gpsGlitchMask(data.times, data.columns['altitude_ft'])))
+            .toEqual([350, 351, 352, 353, 354, 355, 356, 357]);
+        const r = N.rows(data);
+        for (let i = 350; i < 358; i++) expect(r.q[i], `row ${i}`).toBe(0);
+        // the 60 s means after the dropout see only real readings
+        const b = 365 * 16;
+        expect(r.q[365]).toBe(1);
+        expect(r.X[b + 4]).toBe((8000 - 6000) / 1000);   // altitude
+        expect(r.X[b + 6]).toBe((120 - 140) / 10);       // speed
+        expect(r.X[b + 9]).toBe((120 - 140) / 10);       // 300 s speed
+        expect(r.cruise[365]).toBe(1);                   // masked altitude does not widen the 120 s range
+        expect(r.maxSpeed).toBe(120);
+    });
+    it('a jump back at exactly 15 s is masked; one back after 16 s is kept', () => {
+        const at15 = arr(60, (i) => (i >= 10 && i < 25 ? 10500 : 8000));   // back at row 25: 15 s after row 10
+        expect(masked(N.gpsGlitchMask(secs(60), at15))).toEqual(Array.from({ length: 15 }, (_, k) => 10 + k));
+        const at16 = arr(60, (i) => (i >= 10 && i < 26 ? 10500 : 8000));   // back at row 26: 16 s
+        expect(masked(N.gpsGlitchMask(secs(60), at16))).toEqual([]);
+    });
+    it('an 8000 -> 5500 step that stays down is kept, and a later glitch is measured from 5500', () => {
+        const alt = arr(60, (i) => (i < 10 ? 8000 : i === 40 ? 0 : 5500));
+        expect(masked(N.gpsGlitchMask(secs(60), alt))).toEqual([40]);
+    });
+    it('a second jump inside a glitch is part of the same glitch', () => {
+        const alt = Float64Array.from([8000, 8000, 0, 20000, 0, 8000, 8000]);
+        expect(masked(N.gpsGlitchMask(secs(7), alt))).toEqual([2, 3, 4]);
+    });
+    it('a missing altitude does not move the reference', () => {
+        const alt = Float64Array.from([8000, NaN, 0, 8000, 8000]);
+        expect(masked(N.gpsGlitchMask(secs(5), alt))).toEqual([2]);
+    });
+    it('no altitude at all masks nothing and does not throw', () => {
+        expect(masked(N.gpsGlitchMask(secs(5), new Float64Array(5).fill(NaN)))).toEqual([]);
+        expect(N.gpsGlitchMask([], new Float64Array(0)).length).toBe(0);
+    });
+});
+
+describe('row rate and half a window (ruling R7)', () => {
+    const steps = (list) => list.reduce((t, s) => [...t, t[t.length - 1] + s], [T0]);
+    it('rowStepMs is the median step: 0.5 Hz -> 2000, 1 Hz -> 1000', () => {
+        expect(F.rowStepMs(Array.from({ length: 50 }, (_, i) => T0 + i * 2000))).toBe(2000);
+        expect(F.rowStepMs(secs(50))).toBe(1000);
+        expect(F.rowStepMs(steps([1000, 2000, 2000, 3000, 2000]))).toBe(2000);
+        expect(F.rowStepMs(steps([1000, 1000, 3000, 3000]))).toBe(2000);   // even count: mean of the middle two
+    });
+    it('rowStepMs is clamped to [1000, 4000]; fewer than 2 rows give 1000', () => {
+        expect(F.rowStepMs(Array.from({ length: 50 }, (_, i) => T0 + i * 500))).toBe(1000);
+        expect(F.rowStepMs(Array.from({ length: 50 }, (_, i) => T0 + i * 10000))).toBe(4000);
+        expect(F.rowStepMs([T0])).toBe(1000);
+        expect(F.rowStepMs([])).toBe(1000);
+    });
+    it('halfWindowCount = ceil(window / 2 / step)', () => {
+        expect(F.halfWindowCount(2000, 60000)).toBe(15);
+        expect(F.halfWindowCount(1000, 60000)).toBe(30);
+        expect(F.halfWindowCount(1000, 300000)).toBe(150);
+        expect(F.halfWindowCount(2000, 300000)).toBe(75);
+        expect(F.halfWindowCount(1800, 60000)).toBe(17);
+        expect(F.halfWindowCount(4000, 300000)).toBe(38);
+    });
+    it('a 0.5 Hz flight with occasional 3 s steps qualifies after warm-up', () => {
+        const n = 400;
+        const data = make(n);
+        data.times = steps(Array.from({ length: n - 1 }, (_, i) => (i % 10 === 9 ? 3000 : 2000)));
+        const r = N.rows(data);
+        let q = 0;
+        for (let i = 200; i < n; i++) q += r.q[i];
+        expect(q).toBe(n - 200);       // with a fixed 150 per 300 s, none of these would
+        expect(r.cruise[n - 1]).toBe(1);
+        // 300 s means need half of 150 rows: 75
+        const r2 = N.rows({ ...make(200), times: Array.from({ length: 200 }, (_, i) => T0 + i * 2000) });
+        expect(r2.q[73]).toBe(0);      // 74 rows
+        expect(r2.q[74]).toBe(1);      // 75 rows
+    });
+});
+
+describe('zero MP and fuel flow are missing (ruling R9)', () => {
+    it('a 0 in MP or Fuel Flow is left out of the means', () => {
+        const r = N.rows(make(400, {
+            'MP': (i) => (i === 390 || i === 395 ? 0 : 23), 'Fuel Flow': (i) => (i === 391 ? 0 : 9),
+        }));
+        const b = 399 * 16;
+        expect(r.q[399]).toBe(1);
+        expect(r.X[b + 1]).toBe(23 - 24);
+        expect(r.X[b + 3]).toBe(9 - 8);
+        expect(r.X[b + 7]).toBe(23 - 24);
+        expect(r.X[b + 8]).toBe(9 - 8);
+    });
+    it('zero fuel flow is missing before the radio filter (a spike over FF 0 is not "flat")', () => {
+        const spike = (i) => i >= 341 && i < 346;
+        const data = make(400, {
+            'MP': (i) => (spike(i) ? 26 : 23), 'Fuel Flow': (i) => (i >= 340 && i < 346 ? 0 : 9),
+        });
+        const r = N.rows(data);
+        // the spike stays in MP: the 60 s MP mean at row 346 includes five 26s
+        const want = (55 * 23 + 5 * 26) / 60 - 24;
+        expect(r.X[346 * 16 + 1]).toBeCloseTo(want, 12);
     });
 });
 

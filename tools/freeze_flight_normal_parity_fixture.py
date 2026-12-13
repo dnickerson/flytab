@@ -23,7 +23,7 @@ tool_sha256 is the sha256 of this file: the JS test fails when the tool changed 
 refreeze. A JS/Python mismatch is fixed in whichever side departs from the definition,
 never by editing a fixture.
 
-Definitions implemented (plan Task 2/3, after rulings R4-R6):
+Definitions implemented (plan Task 2/3, after rulings R4-R9):
 - parse: a line is kept when its field count equals the header's and its date (YYYY-MM-DD)
   and Zulu_Time ('h:mm:ss AM|PM' or 'HH:mm:ss') parse; the first row per identical
   date+Zulu_Time string wins; a time more than 12 h before/after the previous kept time is
@@ -32,16 +32,21 @@ Definitions implemented (plan Task 2/3, after rulings R4-R6):
 - radio-MP filter: p = i-1; when mp[i] - mp[p] >= 1.5, the first j > i with
   mp[j] <= mp[p] + 0.5 must have times[j] - times[p] <= 8000; if every k in [i, j) has
   |rpm[k] - rpm[p]| <= 20 and |ff[k] - ff[p]| <= 0.5, mp[k] = mp[p] for k in [i, j).
-- altitude glitch: row i is a glitch when |alt[i] - alt[i-1]| > 2000 and some j > i with
-  times[j] - times[i] <= 4000 has |alt[j] - alt[i-1]| <= 2000 (the first such j); rows
-  [i, j) become NaN.
+- missing readings (R9): MP == 0 and Fuel Flow == 0 are NaN before any filter or average.
+- GPS glitch (R8): scan left to right keeping ref = the last finite altitude not masked; row i
+  starts a glitch when |alt[i] - ref| > 2000 and some j > i with times[j] - times[i] <= 15000
+  has |alt[j] - ref| <= 2000 (the first such j); rows [i, j) are masked and the scan resumes at
+  j. In masked rows altitude_ft and speed_kts are NaN (for the means and the speed tests).
+- half a window (R7): step = median of the steps between consecutive rows (mean of the middle
+  two for an even count), clamped to [1000, 4000] ms (1000 with fewer than 2 rows);
+  half(w) = ceil(w / 2 / step).
 - trailing mean: mean of the finite values with t in (t_i - W, t_i]; NaN with fewer than
-  minCount. "60" = (60000 ms, 30), "300" = (300000 ms, 150), of the raw (filtered) input,
+  minCount. "60" = (60000 ms, half(60000)), "300" = (300000 ms, half(300000)), of the input,
   centred and scaled after averaging: m = MP-24, r = (RPM-2400)/100, f = FF-8,
   a = (ALT-6000)/1000, c = (CARB-50)/10, s = (SPD-140)/10.
 - 16 terms: 1, m60, r60, f60, a60, c60, s60, m300, f300, s300, then squares of terms 1-6.
-- qualifying: raw speed_kts > 70, raw RPM > 1800, all 16 terms finite, all 8 outputs finite
-  and non-zero. cruise: qualifying, raw speed > 100, 2200 <= raw RPM <= 2500, and
+- qualifying: speed_kts > 70 (NaN in GPS-glitch rows), raw RPM > 1800, all 16 terms finite,
+  all 8 outputs finite and non-zero. cruise: qualifying, speed > 100, 2200 <= raw RPM <= 2500, and
   max - min of the glitch-filtered altitude (finite cells) over (t - 120 s, t] < 300 ft.
 - fit: least squares of Y (8 outputs, raw degF) on the 16 terms; sd = sqrt(RSS / (n - 16)).
 """
@@ -193,19 +198,39 @@ def radio_filter(t, mp, rpm, ff):
     return out
 
 
-def alt_glitch_filter(t, alt):
-    out = alt.copy()
+def gps_glitch_mask(t, alt):
     n = len(alt)
-    for i in range(1, n):
-        if not (abs(alt[i] - alt[i - 1]) > 2000):
-            continue
-        for j in range(i + 1, n):
-            if t[j] - t[i] > 4000:
-                break
-            if abs(alt[j] - alt[i - 1]) <= 2000:
-                out[i:j] = np.nan
-                break
-    return out
+    mask = np.zeros(n, dtype=bool)
+    ref = math.nan
+    i = 0
+    while i < n:
+        a = alt[i]
+        if math.isfinite(a):
+            j = None
+            if math.isfinite(ref) and abs(a - ref) > 2000:
+                k = i + 1
+                while k < n and t[k] - t[i] <= 15000:
+                    if abs(alt[k] - ref) <= 2000:
+                        j = k
+                        break
+                    k += 1
+            if j is not None:
+                mask[i:j] = True
+                i = j          # resume at j: row j is read as a normal row
+                continue
+            ref = a
+        i += 1
+    return mask
+
+
+def row_step_ms(t):
+    if len(t) < 2:
+        return 1000.0
+    return float(min(4000.0, max(1000.0, np.median(np.diff(t).astype(np.float64)))))
+
+
+def half_window(step_ms, window_ms):
+    return math.ceil(window_ms / 2 / step_ms)
 
 
 def trailing_mean(t, col, window_ms, min_count):
@@ -221,24 +246,30 @@ def trailing_mean(t, col, window_ms, min_count):
 
 
 def rows(t, cols):
-    mp = radio_filter(t, cols['MP'], cols['RPM'], cols['Fuel Flow'])
-    alt = alt_glitch_filter(t, cols['altitude_ft'])
-    raw = {'MP': mp, 'RPM': cols['RPM'], 'Fuel Flow': cols['Fuel Flow'],
-           'altitude_ft': alt, 'Carb Temp': cols['Carb Temp'], 'speed_kts': cols['speed_kts']}
+    zero_nan = lambda c: np.where(c == 0, np.nan, c)
+    mp_in, ff = zero_nan(cols['MP']), zero_nan(cols['Fuel Flow'])
+    mp = radio_filter(t, mp_in, cols['RPM'], ff)
+    glitch = gps_glitch_mask(t, cols['altitude_ft'])
+    alt = np.where(glitch, np.nan, cols['altitude_ft'])
+    spd = np.where(glitch, np.nan, cols['speed_kts'])
+    step = row_step_ms(t)
+    half = {60000: half_window(step, 60000), 300000: half_window(step, 300000)}
+    raw = {'MP': mp, 'RPM': cols['RPM'], 'Fuel Flow': ff,
+           'altitude_ft': alt, 'Carb Temp': cols['Carb Temp'], 'speed_kts': spd}
     centre = {'MP': (24.0, 1.0), 'RPM': (2400.0, 100.0), 'Fuel Flow': (8.0, 1.0),
               'altitude_ft': (6000.0, 1000.0), 'Carb Temp': (50.0, 10.0), 'speed_kts': (140.0, 10.0)}
-    feat = lambda name, w, mc: (trailing_mean(t, raw[name], w, mc) - centre[name][0]) / centre[name][1]
+    feat = lambda name, w: (trailing_mean(t, raw[name], w, half[w]) - centre[name][0]) / centre[name][1]
     n = len(t)
     X = np.empty((n, N_TERMS))
     X[:, 0] = 1.0
     for k, name in enumerate(INPUTS):
-        X[:, 1 + k] = feat(name, 60000, 30)
+        X[:, 1 + k] = feat(name, 60000)
     for k, name in enumerate(['MP', 'Fuel Flow', 'speed_kts']):
-        X[:, 7 + k] = feat(name, 300000, 150)
+        X[:, 7 + k] = feat(name, 300000)
     for k in range(6):
         X[:, 10 + k] = X[:, 1 + k] ** 2
     Y = np.column_stack([cols[o] for o in OUTPUTS])
-    spd, rpm = cols['speed_kts'], cols['RPM']
+    rpm = cols['RPM']
     q = (spd > 70) & (rpm > 1800) & np.all(np.isfinite(X), axis=1) \
         & np.all(np.isfinite(Y), axis=1) & np.all(Y != 0, axis=1)
     cruise = np.zeros(n, dtype=bool)
@@ -247,11 +278,9 @@ def rows(t, cols):
         w = w[np.isfinite(w)]
         if len(w) and w.max() - w.min() < 300:
             cruise[i] = True
-    radio_rows = np.sum(mp != cols['MP'])          # NaN != NaN, but a NaN MP is never changed
-    radio_rows -= np.sum(np.isnan(cols['MP']))
-    glitch_rows = np.sum(np.isnan(alt) & np.isfinite(cols['altitude_ft']))
-    return {'X': X, 'Y': Y, 'q': q, 'cruise': cruise, 'mp': mp, 'alt': alt,
-            'radio_rows': radio_rows, 'glitch_rows': glitch_rows}
+    radio_rows = np.sum(np.isfinite(mp_in) & (mp != mp_in))
+    return {'X': X, 'Y': Y, 'q': q, 'cruise': cruise, 'mp': mp, 'alt': alt, 'step': step,
+            'half': half, 'radio_rows': radio_rows, 'glitch_rows': int(glitch.sum())}
 
 
 def hms_ms(date_s, hms):
@@ -313,7 +342,8 @@ def main(data_dir):
                 fitted.append([int(t[i]), o, float(yhat[o])])
         files[name] = {'n_rows': int(len(t)), 'n': int(r['q'].sum()),
                        'n_cruise': int(r['cruise'].sum()), 'fitted': fitted}
-        print(f'{name}: rows={len(t)} n={int(r["q"].sum())} n_cruise={int(r["cruise"].sum())}'
+        print(f'{name}: rows={len(t)} step={r["step"]:g} half={r["half"][60000]}/{r["half"][300000]}'
+              f' n={int(r["q"].sum())} n_cruise={int(r["cruise"].sum())}'
               f' radio_rows={int(r["radio_rows"])} glitch_rows={int(r["glitch_rows"])}')
     expected = {
         'tool_sha256': sha256(TOOL_PATH),
