@@ -10,6 +10,13 @@ class FlightNormal {
     static N_TERMS = 16;
     static N_OUT = 8;
     static FEATURE_VERSION = 1;
+    /**
+     * Each input is centred on a fixed cruise reference and scaled, after averaging:
+     * (mean - REF) / SCALE. A fixed offset and scale never change a prediction, only the
+     * conditioning of the fit (raw squares of RPM and altitude gave cond(C) near 3e8).
+     */
+    static REF = Object.freeze({ 'MP': 24, 'RPM': 2400, 'Fuel Flow': 8, 'altitude_ft': 6000, 'Carb Temp': 50, 'speed_kts': 140 });
+    static SCALE = Object.freeze({ 'MP': 1, 'RPM': 100, 'Fuel Flow': 1, 'altitude_ft': 1000, 'Carb Temp': 10, 'speed_kts': 10 });
 
     /**
      * MP with radio-key spikes removed (new array). A rise of 1.5 inHg or more that is back
@@ -59,7 +66,10 @@ class FlightNormal {
     }
 
     /**
-     * Feature rows for one flight. X (n x 16) and Y (n x 8) are row-major; q[i] = 1 for a
+     * Feature rows for one flight. X (n x 16) and Y (n x 8) are row-major. Terms: 0 = 1;
+     * 1-6 = 60 s means of MP, RPM, fuel flow, altitude, carb temp, speed; 7-9 = 300 s means of
+     * MP, fuel flow, speed; 10-15 = squares of terms 1-6; each mean centred and scaled by
+     * REF / SCALE. Y is raw (deg F). q[i] = 1 for a
      * qualifying row (speed > 70, RPM > 1800, all features finite, all outputs finite and
      * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. A missing column is NaN,
      * so no row qualifies.
@@ -85,18 +95,21 @@ class FlightNormal {
         const outs = FlightNormal.OUTPUTS.map(get);
         let maxSpeed = 0;
 
+        const R = FlightNormal.REF, S = FlightNormal.SCALE;
+        const cs = (v, name) => (v - R[name]) / S[name];
+
         for (let i = 0; i < n; i++) {
             const b = i * NT;
             X[b] = 1;
-            X[b + 1] = MP60[i];
-            X[b + 2] = RPM60[i] / 1000;
-            X[b + 3] = FF60[i];
-            X[b + 4] = ALT60[i] / 1000;
-            X[b + 5] = CARB60[i] / 100;
-            X[b + 6] = SPD60[i] / 100;
-            X[b + 7] = MP300[i];
-            X[b + 8] = FF300[i];
-            X[b + 9] = SPD300[i] / 100;
+            X[b + 1] = cs(MP60[i], 'MP');
+            X[b + 2] = cs(RPM60[i], 'RPM');
+            X[b + 3] = cs(FF60[i], 'Fuel Flow');
+            X[b + 4] = cs(ALT60[i], 'altitude_ft');
+            X[b + 5] = cs(CARB60[i], 'Carb Temp');
+            X[b + 6] = cs(SPD60[i], 'speed_kts');
+            X[b + 7] = cs(MP300[i], 'MP');
+            X[b + 8] = cs(FF300[i], 'Fuel Flow');
+            X[b + 9] = cs(SPD300[i], 'speed_kts');
             for (let k = 1; k <= 6; k++) X[b + 9 + k] = X[b + k] * X[b + k];
             for (let k = 0; k < NO; k++) Y[i * NO + k] = outs[k][i];
             if (spd[i] > maxSpeed) maxSpeed = spd[i];
@@ -126,5 +139,266 @@ class FlightNormal {
             n, t: Float64Array.from(times), X, Y, q, cruise, maxSpeed,
             oilT: Float64Array.from(get('Oil Temp')), oilP: Float64Array.from(get('Oil Pressure')),
         };
+    }
+
+    /** FNV-1a 32-bit hash of the UTF-8 bytes of str, as 8 lowercase hex digits. */
+    static hashId(str) {
+        let h = 0x811c9dc5;
+        for (const b of new TextEncoder().encode(String(str))) {
+            h ^= b;
+            h = Math.imul(h, 0x01000193);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+    }
+
+    /**
+     * Normal-equation sums, all zero. xtx is 16 x 16 and xty 16 x 8, row-major
+     * (xty[term * 8 + out]); sx, sy and syy are the column sums of X, Y and Y squared.
+     */
+    static emptySums() {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        return {
+            n: 0, xtx: new Float64Array(NT * NT), xty: new Float64Array(NT * NO),
+            sx: new Float64Array(NT), sy: new Float64Array(NO), syy: new Float64Array(NO),
+        };
+    }
+
+    /** a + b as a new Sums object (inputs untouched). */
+    static addSums(a, b) {
+        const s = FlightNormal.emptySums();
+        s.n = a.n + b.n;
+        for (const k of ['xtx', 'xty', 'sx', 'sy', 'syy']) {
+            const out = s[k], x = a[k], y = b[k];
+            for (let i = 0; i < out.length; i++) out[i] = x[i] + y[i];
+        }
+        return s;
+    }
+
+    /** Sums over the rows of FlightNormal.rows() output where mask[i] is set. */
+    static sumsOf(rows, mask) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const s = FlightNormal.emptySums();
+        const { X, Y } = rows;
+        const { xtx, xty, sx, sy, syy } = s;
+        for (let i = 0; i < rows.n; i++) {
+            if (!mask[i]) continue;
+            s.n++;
+            const bx = i * NT, by = i * NO;
+            for (let j = 0; j < NT; j++) {
+                const xj = X[bx + j];
+                sx[j] += xj;
+                for (let k = j; k < NT; k++) xtx[j * NT + k] += xj * X[bx + k];
+                for (let o = 0; o < NO; o++) xty[j * NO + o] += xj * Y[by + o];
+            }
+            for (let o = 0; o < NO; o++) { const y = Y[by + o]; sy[o] += y; syy[o] += y * y; }
+        }
+        for (let j = 1; j < NT; j++) for (let k = 0; k < j; k++) xtx[j * NT + k] = xtx[k * NT + j];
+        return s;
+    }
+
+    /**
+     * Least-squares fit from summed normal equations: { B (16 x 8, row-major), sd (per-row
+     * residual SD, divisor n - 16), n, id: hashId(idSource) }. Solved in centred form on terms
+     * 1-15 (Cholesky), intercept from the means. null when n < 160 or the system is singular
+     * (a constant feature, or a Cholesky pivot <= 1e-10 x that diagonal entry of C).
+     */
+    static fit(sumsList, idSource = '') {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        if (!sumsList || !sumsList.length) return null;
+        const s = sumsList.reduce((acc, x) => FlightNormal.addSums(acc, x), FlightNormal.emptySums());
+        const n = s.n;
+        if (!(n >= 160)) return null;
+
+        const P = NT - 1;                         // terms 1..15
+        const mx = new Float64Array(NT), my = new Float64Array(NO);
+        for (let j = 0; j < NT; j++) mx[j] = s.sx[j] / n;
+        for (let o = 0; o < NO; o++) my[o] = s.sy[o] / n;
+        const C = new Float64Array(P * P), c = new Float64Array(P * NO);
+        for (let a = 0; a < P; a++) {
+            const j = a + 1;
+            for (let b = 0; b < P; b++) C[a * P + b] = s.xtx[j * NT + b + 1] / n - mx[j] * mx[b + 1];
+            for (let o = 0; o < NO; o++) c[a * NO + o] = s.xty[j * NO + o] / n - mx[j] * my[o];
+        }
+
+        // Cholesky C = L L^T. A term whose variance is rounding noise next to its mean square
+        // (a constant such as Carb Temp 47, whose centred diagonal need not come out exactly 0)
+        // counts as singular too.
+        const L = new Float64Array(P * P);
+        for (let a = 0; a < P; a++) {
+            const diag = C[a * P + a];
+            const meanSq = s.xtx[(a + 1) * NT + a + 1] / n;
+            if (!(diag > 1e-12 * meanSq)) return null;
+            for (let b = 0; b <= a; b++) {
+                let v = C[a * P + b];
+                for (let k = 0; k < b; k++) v -= L[a * P + k] * L[b * P + k];
+                if (a === b) {
+                    if (!(v > 1e-10 * diag)) return null;
+                    L[a * P + a] = Math.sqrt(v);
+                } else {
+                    L[a * P + b] = v / L[b * P + b];
+                }
+            }
+        }
+
+        const B = new Float64Array(NT * NO), sd = new Float64Array(NO);
+        const z = new Float64Array(P), beta = new Float64Array(P);
+        for (let o = 0; o < NO; o++) {
+            for (let a = 0; a < P; a++) {               // L z = c
+                let v = c[a * NO + o];
+                for (let k = 0; k < a; k++) v -= L[a * P + k] * z[k];
+                z[a] = v / L[a * P + a];
+            }
+            for (let a = P - 1; a >= 0; a--) {          // L^T beta = z
+                let v = z[a];
+                for (let k = a + 1; k < P; k++) v -= L[k * P + a] * beta[k];
+                beta[a] = v / L[a * P + a];
+            }
+            let icpt = my[o], bc = 0;
+            for (let a = 0; a < P; a++) {
+                B[(a + 1) * NO + o] = beta[a];
+                icpt -= mx[a + 1] * beta[a];
+                bc += beta[a] * c[a * NO + o];
+            }
+            B[o] = icpt;
+            // rss = syy - 2 B.xty + B^T xtx B, written centred (the same quantity, less
+            // cancellation): n (syy/n - ybar^2 - beta.c). Rounding can leave it just below 0.
+            const rss = n * (s.syy[o] / n - my[o] * my[o] - bc);
+            sd[o] = Math.sqrt(Math.max(0, rss) / (n - NT));
+        }
+        return { B, sd, n, id: FlightNormal.hashId(idSource) };
+    }
+
+    /** x . B for one output (x has the 16 terms, x[0] = 1). */
+    static predict(model, x, out) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        let v = 0;
+        for (let j = 0; j < NT; j++) v += x[j] * model.B[j * NO + out];
+        return v;
+    }
+
+    /**
+     * Means of X and Y over the qualifying rows in (t - windowMs, t], row-major like rows.X / Y.
+     * NaN unless row i qualifies and the window holds at least minCount qualifying rows.
+     */
+    static windowMeans(rows, windowMs = 60000, minCount = 30) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const { n, t, X, Y, q } = rows;
+        const xbar = new Float64Array(n * NT).fill(NaN), ybar = new Float64Array(n * NO).fill(NaN);
+        const sumX = new Float64Array(NT), sumY = new Float64Array(NO);
+        let left = 0, count = 0;
+        for (let i = 0; i < n; i++) {
+            if (q[i]) {
+                for (let j = 0; j < NT; j++) sumX[j] += X[i * NT + j];
+                for (let o = 0; o < NO; o++) sumY[o] += Y[i * NO + o];
+                count++;
+            }
+            while (t[left] <= t[i] - windowMs) {
+                if (q[left]) {
+                    for (let j = 0; j < NT; j++) sumX[j] -= X[left * NT + j];
+                    for (let o = 0; o < NO; o++) sumY[o] -= Y[left * NO + o];
+                    count--;
+                }
+                left++;
+            }
+            if (!q[i] || count < minCount || count === 0) continue;
+            for (let j = 0; j < NT; j++) xbar[i * NT + j] = sumX[j] / count;
+            for (let o = 0; o < NO; o++) ybar[i * NO + o] = sumY[o] / count;
+        }
+        return { xbar, ybar };
+    }
+
+    /** ybar - xbar . B at row i of windowMeans output; NaN when either is NaN. */
+    static residual60(model, wm, i, out) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        return wm.ybar[i * NO + out] - FlightNormal.predict(model, wm.xbar.subarray(i * NT, i * NT + NT), out);
+    }
+
+    /** A recording's mean difference from normal per output: sy/n - (sx/n) . B; all NaN when n = 0. */
+    static meanDiff(model, sums) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const out = new Float64Array(NO).fill(NaN);
+        if (!sums.n) return out;
+        for (let o = 0; o < NO; o++) {
+            let v = sums.sy[o] / sums.n;
+            for (let j = 0; j < NT; j++) v -= (sums.sx[j] / sums.n) * model.B[j * NO + o];
+            out[o] = v;
+        }
+        return out;
+    }
+
+    /**
+     * One recording reduced for the cache: time span, max speed, airborne (max speed >= 60),
+     * sums over qualifying rows and over cruise rows, and a series of 60 s window means at
+     * qualifying rows at least 10 s apart (with 60 s means of oil temp and pressure).
+     * A ground-only recording gets empty sums and an empty series.
+     */
+    static summarize(data) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const times = data.times;
+        const rows = FlightNormal.rows(data);
+        const airborne = rows.maxSpeed >= 60;
+        const result = {
+            firstMs: times.length ? times[0] : NaN,
+            lastMs: times.length ? times[times.length - 1] : NaN,
+            maxSpeed: rows.maxSpeed, airborne,
+            sums: FlightNormal.emptySums(), cruise: FlightNormal.emptySums(),
+            series: { t: new Float64Array(0), xbar: new Float32Array(0), ybar: new Float32Array(0),
+                oilT: new Float32Array(0), oilP: new Float32Array(0) },
+        };
+        if (!airborne) return result;
+        result.sums = FlightNormal.sumsOf(rows, rows.q);
+        result.cruise = FlightNormal.sumsOf(rows, rows.cruise);
+
+        const wm = FlightNormal.windowMeans(rows, 60000, 30);
+        const kept = [];
+        let last = -Infinity;
+        for (let i = 0; i < rows.n; i++) {
+            if (!rows.q[i] || rows.t[i] < last + 10000) continue;
+            let ok = true;
+            for (let j = 0; j < NT && ok; j++) ok = Number.isFinite(wm.xbar[i * NT + j]);
+            for (let o = 0; o < NO && ok; o++) ok = Number.isFinite(wm.ybar[i * NO + o]);
+            if (!ok) continue;
+            kept.push(i);
+            last = rows.t[i];
+        }
+        const m = kept.length;
+        const oilT = FlightPlotsData.trailingMean(times, rows.oilT, 60000, 30);
+        const oilP = FlightPlotsData.trailingMean(times, rows.oilP, 60000, 30);
+        const ser = { t: new Float64Array(m), xbar: new Float32Array(m * NT), ybar: new Float32Array(m * NO),
+            oilT: new Float32Array(m), oilP: new Float32Array(m) };
+        kept.forEach((i, k) => {
+            ser.t[k] = rows.t[i];
+            ser.xbar.set(wm.xbar.subarray(i * NT, i * NT + NT), k * NT);
+            ser.ybar.set(wm.ybar.subarray(i * NO, i * NO + NO), k * NO);
+            ser.oilT[k] = oilT[i];
+            ser.oilP[k] = oilP[i];
+        });
+        result.series = ser;
+        return result;
+    }
+
+    /**
+     * Typical spread per output: SD (divisor m - 1) of ybar - xbar . B over every row of every
+     * series. Rows with a NaN value are skipped; NaN for an output with fewer than 2 rows.
+     */
+    static spread60(model, seriesList) {
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const out = new Float64Array(NO);
+        for (let o = 0; o < NO; o++) {
+            let count = 0, mean = 0, m2 = 0;          // Welford
+            for (const ser of seriesList) {
+                const m = ser.t.length;
+                for (let k = 0; k < m; k++) {
+                    const r = ser.ybar[k * NO + o] - FlightNormal.predict(model, ser.xbar.subarray(k * NT, k * NT + NT), o);
+                    if (!Number.isFinite(r)) continue;
+                    count++;
+                    const d = r - mean;
+                    mean += d / count;
+                    m2 += d * (r - mean);
+                }
+            }
+            out[o] = count >= 2 ? Math.sqrt(m2 / (count - 1)) : NaN;
+        }
+        return out;
     }
 }

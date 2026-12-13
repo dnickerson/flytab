@@ -141,25 +141,55 @@ describe('rows', () => {
         const lowRpm = N.rows(make(400, { 'RPM': () => 2100 }));
         expect(lowRpm.cruise[399]).toBe(0);
     });
-    it('features are scaled and ordered', () => {
-        const r = N.rows(make(400, { 'RPM': () => 2400, 'MP': () => 23 }));
-        const i = 399;
-        expect(r.X[i * 16]).toBe(1);
-        expect(r.X[i * 16 + 1]).toBeCloseTo(23, 9);
-        expect(r.X[i * 16 + 2]).toBeCloseTo(2.4, 9);
-        expect(r.X[i * 16 + 4]).toBeCloseTo(6, 9);
-        expect(r.X[i * 16 + 5]).toBeCloseTo(0.6, 9);
-        expect(r.X[i * 16 + 6]).toBeCloseTo(1.2, 9);
-        expect(r.X[i * 16 + 10]).toBeCloseTo(23 * 23, 9);
-        expect(r.X[i * 16 + 15]).toBeCloseTo(1.2 * 1.2, 9);
+    it('exposes the centring references and scales', () => {
+        expect(N.REF).toEqual({ 'MP': 24, 'RPM': 2400, 'Fuel Flow': 8, 'altitude_ft': 6000, 'Carb Temp': 50, 'speed_kts': 140 });
+        expect(N.SCALE).toEqual({ 'MP': 1, 'RPM': 100, 'Fuel Flow': 1, 'altitude_ft': 1000, 'Carb Temp': 10, 'speed_kts': 10 });
+    });
+    it('features are trailing means, centred on the cruise reference, scaled, then squared', () => {
+        const n = 400;
+        const data = make(n, {
+            'MP': (i) => 22 + (i % 5) * 0.3, 'RPM': (i) => 2300 + (i % 7) * 10, 'Fuel Flow': (i) => 9 + (i % 3) * 0.2,
+            'altitude_ft': (i) => 5500 + (i % 4) * 20, 'Carb Temp': (i) => 60 + (i % 6), 'speed_kts': (i) => 120 + (i % 9),
+        });
+        const r = N.rows(data);
+        const c = data.columns, t = data.times;
+        const m60 = (k) => F.trailingMean(t, c[k], 60000, 30), m300 = (k) => F.trailingMean(t, c[k], 300000, 150);
+        const MP60 = m60('MP'), RPM60 = m60('RPM'), FF60 = m60('Fuel Flow'), ALT60 = m60('altitude_ft');
+        const CARB60 = m60('Carb Temp'), SPD60 = m60('speed_kts');
+        const MP300 = m300('MP'), FF300 = m300('Fuel Flow'), SPD300 = m300('speed_kts');
+        const i = 399, b = i * 16;
+        expect(r.q[i]).toBe(1);
+        expect(r.X[b]).toBe(1);
+        expect(r.X[b + 1]).toBe(MP60[i] - 24);
+        expect(r.X[b + 2]).toBe((RPM60[i] - 2400) / 100);
+        expect(r.X[b + 3]).toBe(FF60[i] - 8);
+        expect(r.X[b + 4]).toBe((ALT60[i] - 6000) / 1000);
+        expect(r.X[b + 5]).toBe((CARB60[i] - 50) / 10);
+        expect(r.X[b + 6]).toBe((SPD60[i] - 140) / 10);
+        expect(r.X[b + 7]).toBe(MP300[i] - 24);
+        expect(r.X[b + 8]).toBe(FF300[i] - 8);
+        expect(r.X[b + 9]).toBe((SPD300[i] - 140) / 10);
+        expect(r.X[b + 10]).toBe((MP60[i] - 24) ** 2);
+        expect(r.X[b + 11]).toBe(((RPM60[i] - 2400) / 100) ** 2);
+        expect(r.X[b + 15]).toBe(((SPD60[i] - 140) / 10) ** 2);
+        for (let k = 1; k <= 9; k++) expect(r.X[b + k], `term ${k}`).not.toBe(0);
         expect(r.Y[i * 8]).toBe(350);
-        expect(r.maxSpeed).toBe(120);
+        expect(r.maxSpeed).toBe(128);
         expect(r.oilT[i]).toBe(190);
         expect(r.oilP[i]).toBe(70);
     });
+    it('a reading at the reference gives 0 for its term and its square', () => {
+        const r = N.rows(make(400, { 'MP': () => 24, 'RPM': () => 2400, 'speed_kts': () => 140 }));
+        const b = 399 * 16;
+        expect([r.X[b + 1], r.X[b + 2], r.X[b + 6], r.X[b + 7], r.X[b + 9], r.X[b + 10], r.X[b + 11], r.X[b + 15]])
+            .toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+        expect(r.X[b + 3]).toBeCloseTo(1, 12);    // fuel flow 9 - 8
+        expect(r.X[b + 5]).toBeCloseTo(1, 12);    // carb (60 - 50) / 10
+    });
     it('X has 16 columns per row and none is identically 0 over qualifying rows', () => {
         const n = 400;
-        const r = N.rows(make(n));
+        // every input off its reference, so a zero column would be a wiring bug
+        const r = N.rows(make(n, { 'RPM': () => 2350, 'altitude_ft': () => 5500 }));
         expect(r.X.length).toBe(n * 16);
         expect(r.q[399]).toBe(1);
         for (let k = 0; k < 16; k++) {
