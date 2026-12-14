@@ -194,6 +194,18 @@ describe('lane header and default modes', () => {
         expect(fp._chartMode(0)).toBe('actual');
     });
 
+    it('a model whose residuals can\'t be worked out also disables the switch', async () => {
+        withModel();
+        vi.spyOn(FlightNormal, 'rows').mockImplementation(() => { throw new Error('boom'); });
+        await fp.open(NAME);
+        expect(fp._residuals()).toBeNull();
+        expect(fp._chartMode(0)).toBe('actual');
+        const sw = block(0).querySelector('.fp-mode');
+        expect(sw.querySelector('.fp-mode-normal').disabled).toBe(true);
+        expect(sw.querySelector('.fp-mode-actual').disabled).toBe(true);
+        expect(sw.querySelector('.fp-mode-actual').classList.contains('fp-on')).toBe(true);
+    });
+
     it('keys: swatch, "Cyl N" for a CHT chart, the column name otherwise; names only before the first tap', async () => {
         localStorage.flytab_plot_layout = JSON.stringify([
             { left: ['CHT 1', 'CHT 2'], right: [] }, { left: ['MP'], right: ['RPM'] }, { left: ['CHT 1', 'EGT 1'], right: [] }]);

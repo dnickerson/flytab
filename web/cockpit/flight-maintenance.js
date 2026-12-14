@@ -154,9 +154,21 @@ class FlightMaintenanceEditor {
         this._msg.textContent = '';
     }
 
+    /**
+     * Deleting another row while one is being edited keeps editing that entry (found again in the
+     * new list); deleting the row being edited clears the form, so Save never adds a stale copy.
+     */
     _delete(i) {
+        const wasEditing = this._editIdx >= 0;
+        const editing = wasEditing && this._editIdx !== i ? this._list[this._editIdx] : null;
         this._list = FlightMaintenanceLog.save(FlightMaintenanceLog.remove(this._list, i));
-        this._editIdx = -1;
+        this._editIdx = editing
+            ? this._list.findIndex((e) => e.date === editing.date && e.text === editing.text) : -1;
+        if (wasEditing && this._editIdx < 0) {        // a new entry being typed is left alone
+            this._date.value = '';
+            this._text.value = '';
+        }
+        this._msg.textContent = '';
         this._renderRows();
         this._onChange(this._list);
     }

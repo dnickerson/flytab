@@ -527,6 +527,20 @@ describe('FlightPlotsList trend', () => {
         expect(FlightPlotsList.dateLabel(Date.UTC(2025, 11, 1), true, 2026)).toBe('Dec 2025');
     });
 
+    it('clear() drops the chart, the rows and the data it was given', () => {
+        const { host, list } = makeList();
+        const a = rec('20261207_KLKR-KLKR.csv');
+        list.render([entry(a.name)], [a], MI, [{ date: '2026-12-01', text: 'Oil change' }]);
+        list.clear();
+        expect(StubChart.instances[0].destroyed).toBe(true);
+        expect(host.querySelectorAll('.fp-row')).toHaveLength(0);
+        expect(list._records).toEqual([]);
+        expect(list._listing).toEqual([]);
+        expect(list._maintenance).toEqual([]);
+        expect(list._modelInfo).toBeNull();
+        expect(list._pts).toEqual([]);
+    });
+
     it('destroy removes the chart and the DOM', () => {
         const { host, list } = makeList();
         const a = rec('20261207_KLKR-KLKR.csv');
@@ -693,6 +707,75 @@ describe('FlightPlots list pipeline', () => {
         expect(page().textContent).toContain('Couldn\'t load the flight list');
         expect(page().textContent).not.toContain('Learning normal');
         expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('a maintenance save after a failed listing keeps "Couldn\'t load the flight list"', async () => {
+        globalThis.fetch = vi.fn(async () => ({ ok: false, status: 500, headers: { get: () => null } }));
+        fp = new FlightPlots();
+        await fp.show(); await flush(5);
+        expect(page().textContent).toContain('Couldn\'t load the flight list');
+        click(page().querySelector('.fp-maint-btn'));
+        const view = page().querySelector('.fp-maint-view');
+        view.querySelector('.fp-maint-date').value = '2026-12-01';
+        view.querySelector('.fp-maint-text').value = 'Oil change';
+        click(view.querySelector('.fp-maint-save'));
+        expect(fp._maintenance).toEqual([{ date: '2026-12-01', text: 'Oil change' }]);
+        expect(page().querySelector('.fp-empty').textContent).toBe('Couldn\'t load the flight list');
+        expect(page().textContent).not.toContain('No recorded flights');
+    });
+
+    it('a maintenance save after a failed listing on a later visit does not bring back the old list', async () => {
+        fp = new FlightPlots();
+        await fp.show();
+        await waitFor(() => fp._modelInfo && !fp._syncing);
+        fp.hide();
+        globalThis.fetch = vi.fn(async () => ({ ok: false, status: 500, headers: { get: () => null } }));
+        await fp.show(); await flush(5);
+        expect(page().querySelectorAll('.fp-row')).toHaveLength(0);
+        click(page().querySelector('.fp-maint-btn'));
+        const view = page().querySelector('.fp-maint-view');
+        view.querySelector('.fp-maint-date').value = '2026-12-01';
+        view.querySelector('.fp-maint-text').value = 'Oil change';
+        click(view.querySelector('.fp-maint-save'));
+        expect(page().querySelectorAll('.fp-row')).toHaveLength(0);
+        expect(page().querySelector('.fp-empty').textContent).toBe('Couldn\'t load the flight list');
+        // the next good listing clears the message
+        globalThis.fetch = fetchMock;
+        fp.hide();
+        await fp.show();
+        await waitFor(() => fp._modelInfo && !fp._syncing);
+        expect(page().querySelectorAll('.fp-row')).toHaveLength(3);
+    });
+
+    it('hide() closes the IndexedDB connection; show() after it opens a new one and reads nothing again', async () => {
+        fp = new FlightPlots();
+        await fp.show();
+        await waitFor(() => fp._modelInfo && !fp._syncing);
+        const s1 = fp._store;
+        expect(s1._db).not.toBeNull();
+        fp.hide();
+        expect(fp._store).toBeNull();
+        expect(s1._db).toBeNull();
+        const before = fileCalls().length;
+        await fp.show();
+        await waitFor(() => fp._modelInfo && !fp._syncing);
+        expect(fp._store).not.toBeNull();
+        expect(fp._store).not.toBe(s1);
+        expect(fp._records).toHaveLength(3);
+        expect(fileCalls().length).toBe(before);     // the cache survived: no file read again
+    });
+
+    it('a store still opening when the page is hidden is closed when it opens', async () => {
+        const opened = [];
+        const origOpen = FlightNormalStore.prototype.open;
+        vi.spyOn(FlightNormalStore.prototype, 'open').mockImplementation(function () { opened.push(this); return origOpen.call(this); });
+        fp = new FlightPlots();
+        fp.show();
+        await waitFor(() => opened.length === 1);
+        fp.hide();
+        await flush(20);
+        expect(fp._store).toBeNull();
+        expect(opened[0]._db).toBeNull();
     });
 
     it('a failed listing on a later visit leaves no "Learning normal" in the trend', async () => {

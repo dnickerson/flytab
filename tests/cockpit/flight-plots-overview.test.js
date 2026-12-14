@@ -170,7 +170,9 @@ describe('FlightPlotsOverview strip', () => {
 
     it('a marker zoom is clamped at the flight ends', () => {
         ov.setRange({ min: T0 + 40 * MIN, max: T0 + 50 * MIN });
-        tap(70 + 25, 33);                         // the 1-2 min marker at x = 86.7: -4 … 7 min
+        // the 1-2 min marker at x = 86.7 asks for -4 … 7 min; the clamp shifts that window to
+        // start at T0, keeping its 11 min span: T0 … T0 + 11 min
+        tap(70 + 25, 33);
         expect(onRange.mock.calls[0][0]).toEqual({ min: T0, max: T0 + 11 * MIN });
     });
 

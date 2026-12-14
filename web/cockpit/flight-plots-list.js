@@ -100,10 +100,14 @@ class FlightPlotsList {
         this._renderTrend();
     }
 
-    /** Drops the trend chart and the table rows (the page is hidden); render() rebuilds them. */
+    /** Drops the trend chart, the table rows and the data behind them (the page is hidden); render() rebuilds them. */
     clear() {
         this._destroyChart();
         this._pts = [];
+        this._listing = [];
+        this._records = [];
+        this._modelInfo = null;
+        this._maintenance = [];
         this._tbodyEl.textContent = '';
     }
 

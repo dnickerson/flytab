@@ -59,6 +59,7 @@ class FlightPlots {
         this._name = null;
         this._listed = new Map();                      // name -> size_bytes from the last listing
         this._listing = null;                          // listed entries (eligible names only)
+        this._listError = null;                        // "Couldn't load the flight list" until a listing loads
         this._token = 0;                               // bumped by open()/hide(): stale loads are dropped
         this._listToken = 0;                           // bumped by show()/open()/hide(): stops the cache work
         this._store = null;                            // FlightNormalStore, or null when running without the cache
@@ -166,6 +167,7 @@ class FlightPlots {
         this._records = [];                    // the stored records come back from IndexedDB on the next show()
         this._model = null;
         this._modelInfo = null;
+        this._closeStoreWhenIdle();            // the connection closes with the page; show() reopens it (cheap)
         this._closePicker();
         this._destroyCharts();
         this._dropOverview();
@@ -390,14 +392,17 @@ class FlightPlots {
         return (typeof CockpitConfig !== 'undefined' && CockpitConfig.aircraft) ? CockpitConfig.aircraft('maintenance_log') : undefined;
     }
 
+    /** A failed listing keeps its message over the table (a maintenance save must not replace it). */
     _renderList() {
         this._list.render(this._listing || [], this._records, this._modelInfo, this._maintenance);
+        if (this._listError) this._list.setMessage(this._listError);
     }
 
     async _loadList() {
         const tok = ++this._listToken;
         const live = () => tok === this._listToken;
         this._maintenance = FlightMaintenanceLog.load(this._maintSeed());
+        this._listError = null;
         if (this._listing) this._renderList();
         else this._list.setMessage('Loading…');
         let items;
@@ -407,7 +412,10 @@ class FlightPlots {
             items = await resp.json();
             if (!Array.isArray(items)) throw new Error('bad list');
         } catch {
-            if (live()) this._list.setMessage('Couldn\'t load the flight list');
+            if (live()) {
+                this._listError = 'Couldn\'t load the flight list';
+                this._list.setMessage(this._listError);
+            }
             return;                                      // never sync without a listing: it would empty the cache
         }
         if (!live()) return;
@@ -454,7 +462,8 @@ class FlightPlots {
             this._renderList();
         } catch {
             // The store failed mid-way (closed by another version, quota, …): drop it and carry on without it.
-            this._dropStore();
+            // Only this run's store: hide() may already have dropped it and a later show() opened another.
+            if (this._store === store) this._dropStore();
             if (!live()) return;
             this._list.setProgress(null);
             this._model = null;
@@ -465,8 +474,14 @@ class FlightPlots {
 
     _openStore() {
         if (!this._storeReady) {
-            this._storeReady = this._tryOpenStore().then((store) => {
-                if (!store) this._storeReady = null;     // try again on the next show()
+            const ready = this._storeReady = this._tryOpenStore().then((store) => {
+                if (this._storeReady !== ready) {          // dropped (hide) while opening: don't keep it
+                    try { if (store) store.close(); } catch { /* already closed */ }
+                    return null;
+                }
+                if (!store) { this._storeReady = null; return null; }   // try again on the next show()
+                this._store = store;
+                this._cache = new FlightNormalCache(store, (n) => this._fetchText(n));
                 return store;
             });
         }
@@ -508,9 +523,20 @@ class FlightPlots {
                 return null;
             }
         }
-        this._store = store;
-        this._cache = new FlightNormalCache(store, (n) => this._fetchText(n));
         return store;
+    }
+
+    /**
+     * hide(): close the IndexedDB connection. A cache run still going (it stops before its next
+     * file) keeps it until it ends, so the file it is summarising is still stored; then it closes
+     * unless the page was shown again meanwhile.
+     */
+    _closeStoreWhenIdle() {
+        const run = this._syncing;
+        if (!run) { this._dropStore(); return; }
+        run.catch(() => {}).then(() => {
+            if (!this._el.classList.contains('visible')) this._dropStore();
+        });
     }
 
     _dropStore() {
@@ -641,6 +667,7 @@ class FlightPlots {
     }
 
     _destroyCharts() {
+        if (this._forgetPointers) this._forgetPointers();   // a stale finger would make every drag a pinch
         for (const c of this._charts) { try { c.destroy(); } catch { /* already gone */ } }
         this._charts = [];
         this._blocks = [];
@@ -783,7 +810,7 @@ class FlightPlots {
     /**
      * Lane i's header: its name, then its legend keys (or, in Edit charts mode, ✕ per reading,
      * + per axis and remove chart), then Actual | vs normal on a chart holding a CHT or EGT
-     * (disabled with no model). Every name is set with textContent.
+     * (disabled with no model or when its residuals can't be worked out). Every name is set with textContent.
      */
     _fillHead(i) {
         const head = this._blocks[i].querySelector('.fp-lane-head');
@@ -834,12 +861,14 @@ class FlightPlots {
         }
         if (FlightPlots._holdsOutput(shown)) {
             const mode = this._chartMode(i);
+            // vs normal needs the residuals, not only a model (they can fail to compute)
+            const canNormal = !!this._model && !!this._residuals();
             const seg = this._el_('div', 'fp-mode');
             const mk = (m, text) => {
                 const b = this._button('fp-mode-' + m, text, () => this._setMode(i, m));
                 b.classList.toggle('fp-on', mode === m);
                 b.setAttribute('aria-pressed', String(mode === m));
-                b.disabled = !this._model;
+                b.disabled = !canNormal;
                 return b;
             };
             seg.append(mk('actual', 'Actual'), mk('normal', 'vs normal'));
@@ -1235,5 +1264,9 @@ class FlightPlots {
         };
         container.addEventListener('pointerup', (e) => end(e, false));
         container.addEventListener('pointercancel', (e) => end(e, true));
+        // Capture lost without a pointerup (it still reaches us while the canvas is in the page).
+        container.addEventListener('lostpointercapture', (e) => end(e, true));
+        // A replaced canvas never sends its pointerup here: _destroyCharts forgets every finger.
+        this._forgetPointers = () => { ptrs.clear(); g = null; };
     }
 }

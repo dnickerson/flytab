@@ -397,7 +397,11 @@ describe('FlightPlots page', () => {
 
     it('pan applies to all charts', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
+        const n = fp._charts.length;
+        editOn();                             // + Add chart is shown only in Edit charts
         click(q('.fp-add-chart')[0]);
+        editOff();
+        expect(fp._charts.length).toBe(n + 1);
         click(q('.fp-zoom-in')[0]);
         giveScales();
         const before = fp._range.min;
@@ -410,6 +414,38 @@ describe('FlightPlots page', () => {
             expect(c.options.scales.x.min).toBe(fp._range.min);
             expect(c.options.scales.x.max).toBe(fp._range.max);
         });
+    });
+
+    it('a redraw mid-drag leaves no stale finger: the next drag pans (not a pinch) and a tap still sets the readout', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        click(q('.fp-zoom-in')[0]);
+        giveScales();
+        ptr(q('canvas.fp-canvas')[0], 'pointerdown', 100, 50, 1);
+        fp._renderAll();                      // e.g. the model arrives: every canvas is replaced
+        giveScales();                         // the finger then lifts outside the charts: no pointerup here
+        const canvas = q('canvas.fp-canvas')[0];
+        const span = fp._range.max - fp._range.min, before = fp._range.min;
+        ptr(canvas, 'pointerdown', 100, 50, 2);
+        ptr(canvas, 'pointermove', 80, 50, 2);
+        ptr(canvas, 'pointerup', 80, 50, 2);
+        expect(fp._range.min).toBeGreaterThan(before);
+        expect(fp._range.max - fp._range.min).toBe(span);   // a pan keeps the span; a pinch would not
+        ptr(canvas, 'pointerdown', 50, 50, 3); ptr(canvas, 'pointerup', 50, 50, 3);
+        expect(fp._readoutT).not.toBeNull();
+    });
+
+    it('lostpointercapture ends that finger like a cancel', async () => {
+        await fp.open('20261207_KLKR-KLKR.csv');
+        giveScales();
+        const canvas = q('canvas.fp-canvas')[0];
+        ptr(canvas, 'pointerdown', 100, 50, 1);
+        ptr(canvas, 'lostpointercapture', 100, 50, 1);
+        ptr(canvas, 'pointerdown', 50, 50, 2); ptr(canvas, 'pointerup', 50, 50, 2);
+        expect(fp._readoutT).not.toBeNull();  // a one-finger tap again, not the second finger of a pinch
+        fp._readoutT = null;
+        ptr(canvas, 'pointerdown', 60, 50, 4);
+        ptr(canvas, 'lostpointercapture', 60, 50, 4);
+        expect(fp._readoutT).toBeNull();      // a lost finger is no tap
     });
 
     it('a tap sets the readout only inside the chart area', async () => {

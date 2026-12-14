@@ -110,4 +110,58 @@ describe('editor', () => {
         ed.close();
         expect(parent.querySelector('.fp-maint')).toBeNull();
     });
+    it('deleting another row while editing keeps editing the same entry (Save updates it, never adds)', () => {
+        localStorage.setItem(L.KEY, JSON.stringify([
+            { date: '2026-09-20', text: 'Oil change' }, { date: '2026-10-01', text: 'Plugs' }, { date: '2026-11-14', text: 'Mags' }]));
+        const parent = document.createElement('div'); document.body.appendChild(parent);
+        let last = null;
+        const ed = new Ed(parent, { seed: [], onChange: (l) => { last = l; } });
+        ed.open();
+        const text = parent.querySelector('input[type=text]');
+        tap(parent.querySelectorAll('.fp-maint-edit')[1]);          // edit Plugs
+        expect(text.value).toBe('Plugs');
+        tap(parent.querySelectorAll('.fp-maint-del')[0]);           // delete Oil change, above it
+        expect(text.value).toBe('Plugs');                           // still editing Plugs
+        text.value = 'Plugs rotated';
+        tap(parent.querySelector('.fp-maint-save'));
+        expect(last).toEqual([{ date: '2026-10-01', text: 'Plugs rotated' }, { date: '2026-11-14', text: 'Mags' }]);
+        // and a row below the edited one
+        tap(parent.querySelectorAll('.fp-maint-edit')[0]);
+        tap(parent.querySelectorAll('.fp-maint-del')[1]);           // delete Mags
+        text.value = 'Plugs gapped';
+        tap(parent.querySelector('.fp-maint-save'));
+        expect(last).toEqual([{ date: '2026-10-01', text: 'Plugs gapped' }]);
+    });
+    it('deleting the row being edited clears the form; the next Save adds', () => {
+        localStorage.setItem(L.KEY, JSON.stringify([{ date: '2026-09-20', text: 'Oil change' }, { date: '2026-10-01', text: 'Plugs' }]));
+        const parent = document.createElement('div'); document.body.appendChild(parent);
+        let last = null;
+        const ed = new Ed(parent, { seed: [], onChange: (l) => { last = l; } });
+        ed.open();
+        const date = parent.querySelector('input[type=date]');
+        const text = parent.querySelector('input[type=text]');
+        tap(parent.querySelectorAll('.fp-maint-edit')[1]);
+        tap(parent.querySelectorAll('.fp-maint-del')[1]);
+        expect(date.value).toBe('');
+        expect(text.value).toBe('');
+        date.value = '2026-12-01'; text.value = 'Mags';
+        tap(parent.querySelector('.fp-maint-save'));
+        expect(last).toEqual([{ date: '2026-09-20', text: 'Oil change' }, { date: '2026-12-01', text: 'Mags' }]);
+    });
+    it('the error message clears on delete and on reopen', () => {
+        localStorage.setItem(L.KEY, JSON.stringify([{ date: '2026-09-20', text: 'Oil change' }, { date: '2026-10-01', text: 'Plugs' }]));
+        const parent = document.createElement('div'); document.body.appendChild(parent);
+        const ed = new Ed(parent, { seed: [] });
+        ed.open();
+        const msg = () => parent.querySelector('.fp-maint-msg').textContent;
+        tap(parent.querySelector('.fp-maint-save'));                // empty form
+        expect(msg()).toBe('Enter a date and up to 80 characters');
+        tap(parent.querySelectorAll('.fp-maint-del')[0]);
+        expect(msg()).toBe('');
+        tap(parent.querySelector('.fp-maint-save'));
+        expect(msg()).toBe('Enter a date and up to 80 characters');
+        ed.close();
+        ed.open();
+        expect(msg()).toBe('');
+    });
 });
