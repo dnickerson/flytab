@@ -9,7 +9,11 @@ Tasks 2-4), not by translating the JS.
     python3 -I tools/freeze_flight_normal_parity_fixture.py <recordings dir>
 
 <recordings dir> holds Dana's own FlyTab recordings (YYYYMMDD_*.csv, pulled from the
-tablet's /flights/). The tool cuts four ~30 min excerpts (EXCERPTS below), writes them to
+tablet's /flights/). Everything this tool writes is real flight data and stays local: the
+fixtures directory is git-ignored (ruling R17) and must never be committed or sent to an
+outside service. Without it, tests/flight-normal-parity/parity.test.js skips and says so.
+
+The tool cuts four ~30 min excerpts (EXCERPTS below), writes them to
 tests/flight-normal-parity/fixtures/<name>.csv (only the columns in KEEP), then re-reads
 each excerpt with its own parser, fits one model with np.linalg.lstsq on the stacked
 qualifying rows of all four, and writes fixtures/expected.json:

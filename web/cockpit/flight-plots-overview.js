@@ -1,6 +1,7 @@
 /**
  * FlyTab — Flight Data, one flight: the overview strip under the title bar (spec "One flight",
- * mockup docs/superpowers/specs/assets/2026-12-13-flight-data/flight.png).
+ * mockup docs/superpowers/specs/assets/2026-12-13-flight-data/flight.png, a local copy only:
+ * git-ignored because it holds real flight data, ruling R17).
  *
  * The whole flight on one ~78 px canvas: ml_phase bands in neutral greys with sentence-case
  * labels, the altitude silhouette, the start and end times, attention marks (⚠ and a short text),
