@@ -447,7 +447,8 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - ⚠ markers with short text, and event ticks
     - the zoom frame, with the area outside it veiled
   - Gestures, with FlyTab pointer handlers (no Chart.js):
-    - a tap on a marker (24 px slop) → `onRange({ min: mid − 5 min, max: mid + 5 min })`, clamped
+    - markers closer than 32 px merge into one ⚠ (*ruling R13*): drawn at the earliest start; its text is the most severe mark's (limit danger > limit caution > off normal > pulling away; ties → larger |peak|) plus " +N" for the others; text overlapping the next marker is cut, never overdrawn
+    - a tap on a marker (24 px slop) → `onRange({ min: earliest start − 5 min, max: latest end + 5 min })` of that marker's marks, clamped (R13: the whole mark stays in view)
     - a drag that starts inside the frame → pan
     - a tap elsewhere → centre the frame there
 - **Title bar:**
@@ -464,7 +465,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
     - blank `ml_phase` everywhere → `[]`
     - hostile phase text is kept as data in `label`
   - **strip:**
-    - marker hit → `onRange` ±5 min
+    - marker hit → `onRange` start − 5 min … end + 5 min; three marks within 20 px draw one ⚠ with the danger text and "+2"; two marks with the same start are both reachable through the merged marker
     - frame drag of +100 px pans by `100 / width × whole span`
     - range clamped at the flight ends
   - **title:**
@@ -546,7 +547,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
   - first-build time and the progress text (record seconds for the full folder)
   - the trend panel with the 5 maintenance lines; a tap on a dot opens that flight
   - list sort by Date/Route/Duration and back; the sort survives a reopen
-  - KORL: overview marker tap zooms to ±5 min; frame drag pans
+  - KORL: overview marker tap zooms to the mark ± 5 min; clustered marks show one ⚠ with "+N"; frame drag pans
   - legend values at the cursor; Edit charts / Done; vs normal toggle; Raw
   - the y scales stay fixed while zooming
   - close mid-build, reopen: the build resumes
