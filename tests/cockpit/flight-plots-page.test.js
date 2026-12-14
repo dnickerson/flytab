@@ -15,6 +15,7 @@ globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAtte
 Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-normal-store.js', 'utf8') + '\nreturn { FlightNormalStore, FlightNormalCache };')());
 Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-maintenance.js', 'utf8') + '\nreturn { FlightMaintenanceLog, FlightMaintenanceEditor };')());
 globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
+globalThis.FlightPlotsOverview = load('web/cockpit/flight-plots-overview.js', 'FlightPlotsOverview');
 const FlightRecorder = load('web/cockpit/flight-recorder.js', 'FlightRecorder');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
@@ -274,20 +275,20 @@ describe('FlightPlots page', () => {
 
     it('a slow file A finishing after file B was opened is not drawn', async () => {
         let release;
-        files['20261207_A.csv'] = FLIGHT;
-        files['20261207_B.csv'] = FLIGHT;
+        files['20261207_KAAA-KAAA.csv'] = FLIGHT;
+        files['20261207_KBBB-KBBB.csv'] = FLIGHT;
         const inner = fetchMock.getMockImplementation();
         globalThis.fetch = vi.fn(async (url, o) => {
-            if (url.includes('20261207_A.csv')) await new Promise((r) => { release = r; });
+            if (url.includes('20261207_KAAA-KAAA.csv')) await new Promise((r) => { release = r; });
             return inner(url, o);
         });
-        const a = fp.open('20261207_A.csv');
+        const a = fp.open('20261207_KAAA-KAAA.csv');
         await flush();
-        await fp.open('20261207_B.csv');
+        await fp.open('20261207_KBBB-KBBB.csv');
         const drawn = StubChart.instances.length;
         release(); await a;
         expect(StubChart.instances).toHaveLength(drawn);
-        expect(page().querySelector('.fp-title').textContent).toContain('20261207_B');
+        expect(page().querySelector('.fp-title').textContent).toBe('KBBB → KBBB');   // the title bar shows the route (Task 9)
     });
 
     it('remove-chart button is hidden when one chart is left, also after edits', async () => {

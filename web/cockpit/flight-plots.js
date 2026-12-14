@@ -4,7 +4,9 @@
  * learned normal over a sortable table of recorded flights. The page owns the per-recording cache
  * (FlightNormalStore/FlightNormalCache), fits the normal and recounts the marks, and hands each
  * stage's result to the list.
- * Plot view: up to 4 stacked Chart.js charts that share one time axis (synced zoom / pan / readout).
+ * Plot view: a title bar (route, date, times, duration; − | + | Whole flight), the overview strip
+ * (FlightPlotsOverview: phases, altitude, attention marks, the zoom frame) and up to 4 stacked
+ * Chart.js charts that share one time axis (synced zoom / pan / readout).
  * Nothing loads until the page is opened; hide() stops the cache work, destroys every chart and
  * drops the data. File names and contents are untrusted: everything file-derived is set with
  * textContent.
@@ -51,6 +53,8 @@ class FlightPlots {
         this._modelInfo = null;                        // FlightNormalCache.model() result; null until fitted
         this._syncing = null;                          // the running cache pipeline: only one at a time
         this._maintenance = [];
+        this._overview = null;                         // FlightPlotsOverview of the open flight
+        this._marksDone = Promise.resolve();           // the open flight's mark computation (tests await it)
         this._buildDOM();
     }
 
@@ -71,6 +75,7 @@ class FlightPlots {
         this._token++;                         // drop a pending open()
         this._closePicker();
         this._destroyCharts();
+        this._dropOverview();
         this._data = null;
         this._chartsEl.textContent = '';
         this._showView('list');
@@ -84,6 +89,7 @@ class FlightPlots {
         this._closeMaintenance();
         this._closePicker();
         this._destroyCharts();
+        this._dropOverview();
         this._data = null;
         this._name = null;
         if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name)) {
@@ -114,6 +120,7 @@ class FlightPlots {
             this._showMessage('Couldn\'t plot ' + name + ': ' + (e && e.message ? e.message : 'unreadable'));
             return;
         }
+        const textLength = text.length;
         text = null;
         this._data = data;
         this._name = name;
@@ -122,12 +129,15 @@ class FlightPlots {
         this._bounds = { min: t[0], max: t[t.length - 1] };
         this._range = { min: this._bounds.min, max: this._bounds.max };
         this._readoutT = null;
-        this._titleEl.textContent = name.replace(/\.csv$/, '') + '  '
-            + FlightPlotsData.formatZulu(this._bounds.min).slice(0, 5) + '–'
-            + FlightPlotsData.formatZulu(this._bounds.max).slice(0, 5) + 'Z';
-        this._readoutEl.textContent = this._idleReadout();
         this._showView('plot');
+        this._setTitle(name, this._bounds);
+        this._setNote(data.dropped);
+        this._readoutEl.textContent = this._idleReadout();
+        this._buildOverview(data);
         this._renderAll();
+        // Marks come after the first draw (ruling 1): the strip shows phases and altitude at once.
+        const size = Number.isFinite(this._listed.get(name)) ? this._listed.get(name) : textLength;
+        this._marksDone = this._loadMarks(tok, name, size, data);
     }
 
     hide() {
@@ -142,6 +152,7 @@ class FlightPlots {
         this._modelInfo = null;
         this._closePicker();
         this._destroyCharts();
+        this._dropOverview();
         this._data = null;
         this._bounds = null;
         this._range = null;
@@ -195,16 +206,24 @@ class FlightPlots {
     _buildDOM() {
         const el = this._el = this._el_('div', 'logbook-page fp-page');
         const header = this._el_('div', 'logbook-header');
+        // Plot view title bar (mockup flight.png): ‹ Flights, the route, its date, times and
+        // duration as spaced groups, − | + | Whole flight, + Add chart, Edit charts, ✕.
+        this._flightsBtn = this._button('fp-flights', '\u2039 Flights', () => this._backToList());
+        const titleWrap = this._el_('div', 'fp-titlebar-title');
         this._titleEl = this._el_('span', 'logbook-title fp-title', 'Flight data');
-        // Plot controls live in the title bar (compact layout for landscape, Dana 2026-12-10).
-        this._toolsEl = this._el_('div', 'fp-tools');
-        this._toolsEl.append(
-            this._button('logbook-btn fp-back', 'Back', () => this._backToList()),
-            this._button('logbook-btn fp-zoom-in', '+', () => this._zoomButton(0.5)),
-            this._button('logbook-btn fp-zoom-out', '–', () => this._zoomButton(2)),
-            this._button('logbook-btn fp-reset', 'Reset', () => this._reset()));
+        this._metaEl = this._el_('div', 'fp-meta');
+        titleWrap.append(this._titleEl, this._metaEl);
+        this._toolsEl = this._el_('div', 'fp-tools');   // shown with a plot only
+        const seg = this._el_('div', 'fp-zoom-seg');
+        const zoomOut = this._button('fp-zoom-out', '\u2212', () => this._zoomButton(2));
+        const zoomIn = this._button('fp-zoom-in', '+', () => this._zoomButton(0.5));
+        zoomOut.setAttribute('aria-label', 'Zoom out');
+        zoomIn.setAttribute('aria-label', 'Zoom in');
+        seg.append(zoomOut, zoomIn, this._button('fp-whole', 'Whole flight', () => this._reset()));
+        this._addChartBtn = this._button('fp-add-chart', '+ Add chart', () => this._addChart());
+        this._editBtn = this._button('fp-edit-charts', 'Edit charts', () => this._toggleEditCharts());
+        this._toolsEl.append(seg, this._addChartBtn, this._editBtn);
         const actions = this._el_('div', 'logbook-header-actions');
-        this._addChartBtn = this._button('logbook-btn fp-add-chart', '+ Add chart', () => this._addChart());
         // wireIsolatedTap cancels the browser's click after the touch: the page is gone by then, and the
         // click would land on the page underneath (the logbook's own ✕ sits at the same spot and closes on click).
         const close = this._el_('button', 'btn-close logbook-close fp-close', '✕');
@@ -215,8 +234,8 @@ class FlightPlots {
             onOpen: (name) => this.open(name),
             onMaintenance: () => this._openMaintenance(),
         });
-        actions.append(this._list.maintenanceButton, this._addChartBtn, close);
-        header.append(this._toolsEl, this._titleEl, actions);
+        actions.append(this._list.maintenanceButton, close);
+        header.append(this._flightsBtn, titleWrap, this._toolsEl, actions);
 
         this._msgEl = this._el_('div', 'fp-msg-view');
         this._msgTextEl = this._el_('div', 'logbook-empty fp-message');
@@ -224,9 +243,12 @@ class FlightPlots {
         this._msgEl.append(this._msgTextEl, this._msgBackEl);
 
         this._plotEl = this._el_('div', 'fp-plot');
-        this._readoutEl = this._el_('div', 'fp-readout');
+        this._noteEl = this._el_('div', 'fp-note');            // rows left out, under the title bar
+        this._overviewEl = this._el_('div', 'fp-over-slot');   // FlightPlotsOverview goes here
+        this._readoutEl = this._el_('div', 'fp-readout');      // Task 10 replaces it with the legend keys
         this._chartsEl = this._el_('div', 'fp-charts');
-        this._plotEl.append(this._readoutEl, this._chartsEl);
+        this._plotEl.append(this._noteEl, this._overviewEl, this._readoutEl, this._chartsEl);
+        this._setNote(0);
         this._wireGestures(this._chartsEl);
 
         el.append(header, this._listEl, this._msgEl, this._plotEl);
@@ -239,9 +261,54 @@ class FlightPlots {
         this._msgEl.style.display = view === 'message' ? '' : 'none';
         this._plotEl.style.display = view === 'plot' ? '' : 'none';
         this._toolsEl.style.display = view === 'plot' ? '' : 'none';
-        this._addChartBtn.style.display = view === 'plot' ? '' : 'none';
+        this._flightsBtn.style.display = view === 'plot' ? '' : 'none';
         this._list.maintenanceButton.style.display = view === 'list' ? '' : 'none';
-        if (view !== 'plot') this._titleEl.textContent = 'Flight data';
+        if (view !== 'plot') {
+            this._titleEl.textContent = 'Flight data';
+            this._metaEl.textContent = '';
+            this._el.classList.remove('fp-editing');
+        }
+    }
+
+    /**
+     * Title bar for the open flight: the route ("KLKR → KORL") large, then the date ("22 Oct 2026"),
+     * "14:02–16:31Z" and the duration ("2:29") as separate groups. A name without a route has its
+     * date as the title (the first sample's date when the name has none either). textContent only.
+     */
+    _setTitle(name, bounds) {
+        const p = FlightPlotsData.parseName(name);
+        const dayMs = p.date ? Date.parse(p.date) : bounds.min;
+        const d = new Date(dayMs);
+        const date = d.getUTCDate() + ' ' + FlightPlotsList.MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
+        const times = FlightPlotsData.formatZulu(bounds.min).slice(0, 5) + '\u2013'
+            + FlightPlotsData.formatZulu(bounds.max).slice(0, 5) + 'Z';
+        const meta = [];
+        this._titleEl.textContent = '';
+        if (p.from) {
+            this._titleEl.append(document.createTextNode(p.from + ' '), this._el_('span', 'fp-title-arrow', '\u2192'),
+                document.createTextNode(' ' + p.to));
+            if (p.part != null) meta.push(this._el_('span', 'fp-meta-part', 'part ' + p.part));
+            meta.push(this._el_('span', 'fp-meta-date', date));
+        } else {
+            this._titleEl.textContent = date;
+        }
+        meta.push(this._el_('span', 'fp-meta-times', times),
+            this._el_('span', 'fp-meta-dur', FlightPlotsList.formatDuration(bounds.max - bounds.min)));
+        this._metaEl.textContent = '';
+        this._metaEl.append(...meta);
+    }
+
+    /** The line under the title bar naming rows parseCsv left out for being out of time order. */
+    _setNote(n) {
+        const text = n > 0 ? n + (n === 1 ? ' row' : ' rows') + ' out of time order not shown' : '';
+        this._noteEl.textContent = text;
+        this._noteEl.style.display = text ? '' : 'none';
+    }
+
+    // TODO(Task 10): Edit charts switches every chart header into edit mode (✕ per reading, + per
+    // axis, remove chart, + Add chart; Done leaves it). For now it only toggles the class.
+    _toggleEditCharts() {
+        this._el.classList.toggle('fp-editing');
     }
 
     _showMessage(text, withBack = true) {
@@ -254,6 +321,7 @@ class FlightPlots {
         this._token++;
         this._closePicker();
         this._destroyCharts();
+        this._dropOverview();
         this._data = null;
         this._chartsEl.textContent = '';
         this._showView('list');
@@ -434,6 +502,82 @@ class FlightPlots {
         this._maintEditor = null;
         if (this._maintEl) this._maintEl.remove();
         this._maintEl = null;
+    }
+
+    // ========== Overview strip and marks ==========
+
+    /** Strip inputs from the parsed file: altitude_ft, ml_phase and event (ruling 2); no marks yet. */
+    _stripData(data, marks) {
+        const alt = data.columns.altitude_ft;
+        return {
+            times: data.times,
+            alt: alt instanceof Float64Array ? alt : null,
+            phases: data.text ? data.text.ml_phase : [],
+            events: FlightAttention.events(data.times, data.text ? data.text.event : []),
+            marks,
+        };
+    }
+
+    _buildOverview(data) {
+        this._dropOverview();
+        if (typeof FlightPlotsOverview === 'undefined') return;
+        this._overview = new FlightPlotsOverview(this._overviewEl, { onRange: (r) => this._setRange(r) });
+        this._overview.setData(this._stripData(data, []));
+        this._overview.setRange(this._range);
+    }
+
+    _dropOverview() {
+        if (this._overview) this._overview.destroy();
+        this._overview = null;
+    }
+
+    /**
+     * Ruling 1: marks for the open flight, added to the strip after its first draw. The model is
+     * the page's; when the list hasn't loaded one (opened from the logbook), it is read from the
+     * store (getAll + FlightNormalCache.model: no sync, no recount). The series is the cached
+     * record's when a valid record of the same size is cached, else summarized from the parsed
+     * file. No model or no store: limit marks only. Dropped when another open/hide/back bumps tok.
+     */
+    async _loadMarks(tok, name, size, data) {
+        const live = () => tok === this._token && this._overview && this._data === data;
+        // Let the first draw reach the screen before the (synchronous) fit and mark work.
+        await new Promise((r) => {
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(r, 0));
+            else setTimeout(r, 0);
+        });
+        if (!live()) return;
+        if (!this._modelInfo) {
+            const store = await this._openStore();
+            if (!live()) return;
+            if (store) {
+                try {
+                    const records = await store.getAll();
+                    if (!live()) return;
+                    const info = FlightNormalCache.model(records);
+                    if (!live()) return;
+                    if (!this._modelInfo) {                     // the list may have fitted one meanwhile
+                        this._records = records;
+                        this._model = info.model;
+                        this._modelInfo = info;
+                    }
+                } catch {
+                    if (!live()) return;                         // run without the cache: limit marks only
+                }
+            }
+        }
+        let marks;
+        try {
+            const rec = this._records.find((r) => r && r.name === name);
+            const cached = rec && !rec.error && rec.series && rec.size === size && FlightNormalCache._valid(rec);
+            const series = cached ? rec.series : FlightNormal.summarize(data).series;
+            if (!live()) return;
+            marks = FlightAttention.marks(this._model, series, EngineLimits.limits());
+        } catch {
+            return;                                              // the strip keeps phases and altitude
+        }
+        if (!live()) return;
+        this._overview.setData(this._stripData(data, marks));
+        this._overview.setRange(this._range);
     }
 
     // ========== Charts ==========
@@ -636,11 +780,9 @@ class FlightPlots {
         this._refreshReadout();
     }
 
-    /** Readout text before a tap; names rows parseCsv left out for being out of time order. */
+    /** Readout text before a tap (the rows-left-out note is on its own line, _noteEl). */
     _idleReadout() {
-        const n = this._data ? this._data.dropped : 0;
-        return 'Tap a chart to read values'
-            + (n > 0 ? '  \u00b7  ' + n + (n === 1 ? ' row' : ' rows') + ' out of time order not shown' : '');
+        return 'Tap a chart to read values';
     }
 
     _refreshReadout() {
@@ -702,6 +844,7 @@ class FlightPlots {
             c.options.scales.x.max = this._range.max;
             c.update('none');
         }
+        if (this._overview) this._overview.setRange(this._range);
     }
 
     _zoomButton(factor) {

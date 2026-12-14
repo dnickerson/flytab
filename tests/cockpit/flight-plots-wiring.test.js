@@ -39,6 +39,12 @@ describe('index.html script order', () => {
         expect(at('flight-plots-list.js')).toBeLessThan(at('flight-plots.js'));
         expect(html.indexOf('./shared/engine-limits.js')).toBeLessThan(at('flight-plots.js'));
     });
+    it('loads flight-plots-overview.js after flight-plots-data.js and before flight-plots.js', () => {
+        const html = readFileSync('web/index.html', 'utf8');
+        const at = (f) => html.indexOf('./cockpit/' + f);
+        expect(at('flight-plots-overview.js')).toBeGreaterThan(at('flight-plots-data.js'));
+        expect(at('flight-plots-overview.js')).toBeLessThan(at('flight-plots.js'));
+    });
 });
 
 describe('MORE menu and app', () => {
@@ -62,10 +68,10 @@ describe('MORE menu and app', () => {
         expect(block).toMatch(/\bflightPlots: this\.flightPlots,/);
         expect(app.indexOf('this.flightPlots = new FlightPlots();')).toBeLessThan(start);
     });
-    it('version is at least v13.43 (the release with the trend panel and sortable list)', () => {
+    it('version is at least v13.44 (the release with the title bar and overview strip)', () => {
         const m = /FLYTAB_VERSION = 'v(\d+)\.(\d+)'/.exec(readFileSync('web/app.js', 'utf8'));
         expect(m).not.toBeNull();
-        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1343);   // build.sh's versionCode
+        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1344);   // build.sh's versionCode
     });
 });
 

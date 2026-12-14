@@ -79,9 +79,25 @@ describe('Flight Data CSS', () => {
     });
 
     it('title-bar buttons are min-height var(--fp-touch)', () => {
-        for (const sel of ['.fp-page .fp-maint-btn', '.fp-page .fp-close', '.fp-page .fp-tools .logbook-btn, .fp-page .fp-add-chart']) {
+        for (const sel of ['.fp-page .fp-maint-btn', '.fp-page .fp-close', '.fp-page .fp-flights',
+            '.fp-page .fp-add-chart, .fp-page .fp-edit-charts']) {
             expect(rule(sel)['min-height'], sel).toBe('var(--fp-touch)');
         }
+    });
+
+    it('segmented controls are 30-48 px tall (list CHT | EGT, plot − | + | Whole flight)', () => {
+        const px = (v) => Number(/^(\d+)px$/.exec(v || '')?.[1]);
+        for (const sel of ['.fp-seg', '.fp-page .fp-zoom-seg']) {
+            const h = rule(sel)['height'] === 'var(--fp-touch)' ? 48 : px(rule(sel)['height']);
+            expect(h, sel).toBeGreaterThanOrEqual(30);
+            expect(h, sel).toBeLessThanOrEqual(48);
+        }
+    });
+
+    it('the overview strip is 78 px on the panel colour; the route title is 24/700', () => {
+        expect(rule('.fp-over')['height']).toBe('78px');
+        expect(rule('.fp-over')['background']).toBe('var(--fp-panel)');
+        expect(rule('.fp-over-canvas')['touch-action']).toBe('none');
     });
 
     it('title 24/700, table rows 52 px, trend about 44 % of the list', () => {
@@ -98,7 +114,11 @@ const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn
 globalThis.wireTap = load('web/shared/tap-utils.js', 'wireTap');
 globalThis.wireIsolatedTap = load('web/shared/tap-utils.js', 'wireIsolatedTap');
 const FlightPlotsData = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
+globalThis.FlightNormal = load('web/cockpit/flight-normal.js', 'FlightNormal');
+globalThis.EngineLimits = load('web/shared/engine-limits.js', 'EngineLimits');
+globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAttention');
 const FlightPlotsList = globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
+const FlightPlotsOverview = globalThis.FlightPlotsOverview = load('web/cockpit/flight-plots-overview.js', 'FlightPlotsOverview');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
 function contrastOnWhite(hex) {
@@ -125,6 +145,13 @@ describe('Flight Data chart colours and text', () => {
         for (let i = 1; i <= 4; i++) expect(FlightPlotsData.color('CHT ' + i)).toBe(d['--fp-cyl-' + i]);
         expect(FlightPlotsData.color('MP', 'yRight', 0)).toBe(d['--fp-slate']);
         expect(FlightPlotsData.color('MP', 'yLeft', 0)).toBe(d['--fp-ink']);
+    });
+
+    it("the overview strip's hex constants are the .fp-page custom properties", () => {
+        const d = rule('.fp-page');
+        const O = FlightPlotsOverview.COLORS;
+        expect(O).toEqual({ bg: d['--fp-bg'], panel: d['--fp-panel'], ink: d['--fp-ink'], ink2: d['--fp-ink-2'],
+            muted: d['--fp-muted'], rule: d['--fp-rule'], grid: d['--fp-grid'], amber: d['--fp-amber'] });
     });
 
     it('ticks are 14 px bold dark text, no legend; readout line is the accent', async () => {

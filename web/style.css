@@ -13426,14 +13426,26 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 }
 .fp-page button, .fp-page input { font-family: inherit; }
 
-/* Title bar: "Flight data", Maintenance log, ✕ (plot view: Back, zoom, Reset, + Add chart) */
+/* Title bar. List: "Flight data", Maintenance log, ✕. One flight (mockup flight.png): ‹ Flights, the
+   route 24/700, then date, HH:MM–HH:MMZ and duration as spaced groups, − | + | Whole flight,
+   + Add chart, Edit charts, ✕. */
 .fp-page .logbook-header { height: 64px; padding: 0 12px 0 20px; gap: 16px; background: var(--fp-bg); border-bottom: 1px solid var(--fp-rule); }
-.fp-page .fp-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; color: var(--fp-ink); }
+.fp-page .fp-flights { min-height: var(--fp-touch); margin-left: -12px; padding: 0 14px 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fp-ink-2); font-size: 16px; font-weight: 500; letter-spacing: 0; flex-shrink: 0; }
+.fp-page .fp-titlebar-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 18px; overflow: hidden; }
+.fp-page .fp-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; color: var(--fp-ink); }
+.fp-title-arrow { margin: 0 2px; font-weight: 500; color: var(--fp-muted); }
+.fp-meta { display: flex; gap: 18px; flex-shrink: 0; white-space: nowrap; font-size: 15px; font-weight: 500; color: var(--fp-ink-2); }
+.fp-meta-times { color: var(--fp-ink); }
 .fp-page .fp-maint-btn { min-height: var(--fp-touch); padding: 0 16px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); color: var(--fp-ink); font-size: 15px; font-weight: 500; letter-spacing: 0; }
 .fp-page .fp-close { min-height: var(--fp-touch); min-width: var(--fp-touch); padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--fp-ink); font-size: 24px; font-weight: 500; }
-.fp-tools { display: flex; gap: 8px; flex-shrink: 0; }
-.fp-page .fp-tools .logbook-btn, .fp-page .fp-add-chart { min-height: var(--fp-touch); min-width: var(--fp-touch); padding: 0 14px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); color: var(--fp-ink); font-size: 15px; font-weight: 500; letter-spacing: 0; }
-.fp-page .fp-tools .fp-zoom-in, .fp-page .fp-tools .fp-zoom-out { font-size: 22px; }
+.fp-tools { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+.fp-page .fp-zoom-seg { display: flex; height: var(--fp-touch); overflow: hidden; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); }
+.fp-zoom-seg button { min-width: 52px; padding: 0 14px; border: 0; border-left: 1px solid var(--fp-rule); background: transparent; color: var(--fp-ink); font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.fp-zoom-seg button:first-child { border-left: 0; }
+.fp-zoom-seg button:active { background: var(--fp-panel); }
+.fp-page .fp-zoom-seg .fp-zoom-in, .fp-page .fp-zoom-seg .fp-zoom-out { font-size: 22px; }
+.fp-page .fp-add-chart, .fp-page .fp-edit-charts { min-height: var(--fp-touch); padding: 0 14px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); color: var(--fp-ink); font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.fp-page.fp-editing .fp-edit-charts { background: var(--fp-ink); color: var(--fp-bg); }
 .fp-remove-chart[hidden], .fp-add-chart[hidden] { display: none; }
 
 /* List view: trend panel over the flight table */
@@ -13500,6 +13512,11 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fp-page .fp-msg-view .fp-back { min-height: var(--fp-touch); min-width: var(--fp-touch); padding: 0 16px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); color: var(--fp-ink); font-size: 15px; font-weight: 500; letter-spacing: 0; }
 .fp-page .fp-message { padding: 40px 20px; font-size: 16px; font-weight: 500; color: var(--fp-ink-2); }
 .fp-plot { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.fp-note { flex-shrink: 0; padding: 4px 20px; border-bottom: 1px solid var(--fp-rule); font-size: 13px; font-weight: 500; color: var(--fp-ink-2); }
+/* Overview strip (FlightPlotsOverview): the whole flight, drawn on its own canvas */
+.fp-over-slot { flex-shrink: 0; }
+.fp-over { position: relative; height: 78px; background: var(--fp-panel); border-bottom: 1px solid var(--fp-rule); }
+.fp-over-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .fp-readout { padding: 4px 12px; font-size: var(--text-sm); font-weight: 700; color: var(--fp-ink); flex-shrink: 0; overflow-x: auto; white-space: nowrap; }
 .fp-charts { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 0 8px 8px; }
 .fp-block { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--fp-rule); }

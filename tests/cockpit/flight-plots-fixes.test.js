@@ -23,6 +23,7 @@ globalThis.FlightAttention = load('web/cockpit/flight-attention.js', 'FlightAtte
 Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-normal-store.js', 'utf8') + '\nreturn { FlightNormalStore, FlightNormalCache };')());
 Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-maintenance.js', 'utf8') + '\nreturn { FlightMaintenanceLog, FlightMaintenanceEditor };')());
 globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
+globalThis.FlightPlotsOverview = load('web/cockpit/flight-plots-overview.js', 'FlightPlotsOverview');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
 
 const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
@@ -154,11 +155,11 @@ describe('Flight Data page fixes', () => {
         expect(c.config.data.datasets[0].data.map((p) => p.y)).toEqual([350, 351, 352]);
     });
 
-    it('the readout says how many rows were left out', async () => {
+    it('the line under the title says how many rows were left out (Task 9: moved out of the readout)', async () => {
         await fp.open('a.csv');
-        expect(q('.fp-readout')[0].textContent).toMatch(/1 row out of time order not shown/);
+        expect(q('.fp-note')[0].textContent).toMatch(/1 row out of time order not shown/);
         fp._reset();
-        expect(q('.fp-readout')[0].textContent).toMatch(/1 row out of time order not shown/);
+        expect(q('.fp-note')[0].textContent).toMatch(/1 row out of time order not shown/);
     });
 
     it('a pinch with one finger on each of two charts zooms in', async () => {
@@ -214,16 +215,19 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
         expect(fp._charts.length).toBeGreaterThan(0);
     });
 
-    it('Back, zoom, Reset and + Add chart sit in the title bar, shown only with a plot', async () => {
+    it('‹ Flights, − | + | Whole flight, + Add chart and Edit charts sit in the title bar, shown only with a plot', async () => {
         await fp.show(); await flush();
         const head = page().querySelector('.logbook-header');
-        for (const sel of ['.fp-back', '.fp-zoom-in', '.fp-zoom-out', '.fp-reset', '.fp-add-chart']) {
+        for (const sel of ['.fp-flights', '.fp-zoom-in', '.fp-zoom-out', '.fp-whole', '.fp-add-chart', '.fp-edit-charts']) {
             expect(head.querySelector(sel), sel).not.toBeNull();
         }
         const tools = head.querySelector('.fp-tools');
+        const flights = head.querySelector('.fp-flights');
         expect(tools.style.display).toBe('none');
+        expect(flights.style.display).toBe('none');
         await fp.open('a.csv');
         expect(tools.style.display).toBe('');
+        expect(flights.style.display).toBe('');
         expect(page().querySelector('.fp-toolbar')).toBeNull();
     });
 
