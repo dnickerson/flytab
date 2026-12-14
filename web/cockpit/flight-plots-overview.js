@@ -4,8 +4,10 @@
  *
  * The whole flight on one ~78 px canvas: ml_phase bands in neutral greys with sentence-case
  * labels, the altitude silhouette, the start and end times, attention marks (⚠ and a short text),
- * event ticks, and the charts' zoomed window as a black frame with the outside veiled.
- * Input is FlyTab's own pointer handling (no Chart.js): a tap on a mark zooms to it (±5 min), a
+ * event ticks, and the charts' zoomed window as a black frame with the outside veiled. Marks
+ * closer than CLUSTER_PX merge into one ⚠ showing the most severe mark's text and "+N" (R13).
+ * Input is FlyTab's own pointer handling (no Chart.js): a tap on a ⚠ zooms to its marks plus
+ * 5 min either side, a
  * drag that starts inside the frame pans, a tap elsewhere centres the frame there. The strip never
  * sets the range itself: it calls onRange (clamped to the flight) and the page calls setRange back.
  *
@@ -21,7 +23,8 @@ class FlightPlotsOverview {
     static HIT_PX = 24;               // marker hit slop
     static TAP_SLOP_PX = 10;          // a pointer that moves further is a drag, not a tap
     static FRAME_GRAB_PX = 24;        // a frame narrower than this is grabbed as if it were this wide
-    static MARK_HALF_MS = 5 * 60000;  // a marker tap shows ±5 min around the mark
+    static MARK_PAD_MS = 5 * 60000;   // a marker tap shows its marks plus 5 min either side (R13)
+    static CLUSTER_PX = 32;           // markers closer than this merge into one ⚠ (R13)
     static MIN_RUN_MS = 180000;       // phase flicker under 3 min is merged
     static VEIL_ALPHA = 0.72;
     /** Canvas can't read CSS variables: these are the .fp-page custom properties as hex. */
@@ -106,7 +109,7 @@ class FlightPlotsOverview {
         this._events = [];
         this._bounds = null;
         this._range = null;
-        this._textBoxes = [];   // marker text extents from the last draw (tap targets too)
+        this._textBoxes = [];   // marker text extents from the last draw (tap targets too): { cluster, x0, x1, y0, y1 }
         this._sil = null;       // altitude silhouette cache: { width, cols }
         this._g = null;         // the gesture in progress
         this._destroyed = false;
@@ -349,11 +352,52 @@ class FlightPlotsOverview {
         return lo >= 3 ? s.slice(0, lo) + '…' : '';
     }
 
+    /** Severity rank, most severe first: limit danger, limit caution, off normal, pulling away. */
+    static severity(m) {
+        if (m.kind === 'limit') return m.level === 'danger' ? 0 : 1;
+        if (m.kind === 'off') return 2;
+        if (m.kind === 'pull') return 3;
+        return 4;
+    }
+
+    /**
+     * Ruling R13: marks (sorted by startMs) whose markers are closer than gapPx merge, chained (a
+     * mark joins when it is < gapPx from the cluster's previous mark). Each cluster:
+     * { x (of its earliest start), marks, startMs (earliest), endMs (latest), lead (most severe:
+     * severity, then larger |peak|, then earlier start), text (lead's text plus " +N") }.
+     */
+    static clusters(marks, xOf, gapPx = FlightPlotsOverview.CLUSTER_PX) {
+        const out = [];
+        let prevX = -Infinity;
+        for (const m of marks) {
+            const x = xOf(m.startMs);
+            const cur = out[out.length - 1];
+            if (cur && x - prevX < gapPx) cur.marks.push(m);
+            else out.push({ x, marks: [m] });
+            prevX = x;
+        }
+        const O = FlightPlotsOverview;
+        const mag = (m) => (Number.isFinite(m.peak) ? Math.abs(m.peak) : 0);
+        for (const c of out) {
+            c.startMs = Math.min(...c.marks.map((m) => m.startMs));
+            c.endMs = Math.max(...c.marks.map((m) => m.endMs));
+            c.lead = c.marks.slice().sort((a, b) => O.severity(a) - O.severity(b) || mag(b) - mag(a) || a.startMs - b.startMs)[0];
+            const text = typeof c.lead.text === 'string' ? c.lead.text : '';
+            c.text = text ? text + (c.marks.length > 1 ? ' +' + (c.marks.length - 1) : '') : '';
+        }
+        return out;
+    }
+
+    /** Clusters at the current strip width (so a resize re-merges them). */
+    _clusters(g) {
+        return FlightPlotsOverview.clusters(this._marks, (t) => this._x(t, g));
+    }
+
     _drawMarks(ctx, g) {
         const O = FlightPlotsOverview, C = O.COLORS;
-        const xs = this._marks.map((m) => this._x(m.startMs, g));
-        this._marks.forEach((m, k) => {
-            const mx = xs[k];
+        const cl = this._clusters(g);
+        cl.forEach((c, k) => {
+            const mx = c.x;
             ctx.fillStyle = C.amber;
             ctx.beginPath();
             ctx.moveTo(mx, g.top + 3);
@@ -366,15 +410,15 @@ class FlightPlotsOverview {
             ctx.textAlign = 'center';
             ctx.fillText('!', mx, g.top + 16);
             ctx.textAlign = 'left';
-            // the short text, up to the next marker (or the strip's edge)
+            // the text, cut to end before the next ⚠ (or the strip's edge): never overdrawn
             const tx = mx + 14;
-            const limit = (k + 1 < xs.length ? xs[k + 1] - 12 : g.W - 8) - tx;
-            if (limit < 24 || typeof m.text !== 'string' || !m.text) return;
+            const limit = (k + 1 < cl.length ? cl[k + 1].x - 12 : g.W - 8) - tx;
+            if (limit < 24 || !c.text) return;
             ctx.font = O.LABEL_FONT;
-            const text = O.fitText(ctx, m.text, limit);
+            const text = O.fitText(ctx, c.text, limit);
             if (!text) return;
             ctx.fillText(text, tx, g.top + 16);       // canvas text: never parsed as markup
-            this._textBoxes.push({ mark: m, x0: tx, x1: tx + ctx.measureText(text).width, y0: g.top, y1: g.top + 22 });
+            this._textBoxes.push({ cluster: c, x0: tx, x1: tx + ctx.measureText(text).width, y0: g.top, y1: g.top + 22 });
         });
     }
 
@@ -385,19 +429,19 @@ class FlightPlotsOverview {
         return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
 
-    /** The mark under (x, y): within HIT_PX of a ⚠, else on its drawn text; nearest wins. */
-    _markAt(x, y) {
+    /** The cluster under (x, y): within HIT_PX of its ⚠ (nearest wins), else on its drawn text. */
+    _clusterAt(x, y) {
         const g = this._geom();
         const cy = g.top + 11;
         let best = null, bestD = FlightPlotsOverview.HIT_PX * FlightPlotsOverview.HIT_PX;
-        for (const m of this._marks) {
-            const dx = this._x(m.startMs, g) - x, dy = cy - y;
+        for (const c of this._clusters(g)) {
+            const dx = c.x - x, dy = cy - y;
             const d = dx * dx + dy * dy;
-            if (d <= bestD) { bestD = d; best = m; }
+            if (d < bestD) { bestD = d; best = c; }
         }
         if (best) return best;
         const box = this._textBoxes.find((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
-        return box ? box.mark : null;
+        return box ? box.cluster : null;
     }
 
     _inFrame(x) {
@@ -440,10 +484,9 @@ class FlightPlotsOverview {
         try { this._canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
         if (cancelled || s.moved || !this._bounds) return;
         const p = this._local(e);
-        const m = this._markAt(p.x, p.y);
-        if (m) {
-            const mid = (m.startMs + m.endMs) / 2;
-            this._emit({ min: mid - FlightPlotsOverview.MARK_HALF_MS, max: mid + FlightPlotsOverview.MARK_HALF_MS });
+        const c = this._clusterAt(p.x, p.y);
+        if (c) {   // R13: the whole of its marks stays in view
+            this._emit({ min: c.startMs - FlightPlotsOverview.MARK_PAD_MS, max: c.endMs + FlightPlotsOverview.MARK_PAD_MS });
             return;
         }
         const t = this._t(p.x, this._geom());

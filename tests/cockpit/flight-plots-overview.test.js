@@ -161,16 +161,82 @@ describe('FlightPlotsOverview strip', () => {
         }
     });
 
-    it('a tap on a marker (within 24 px) zooms to it, ±5 min', () => {
+    it('a tap on a marker (within 24 px) zooms to the whole mark plus 5 min either side (R13)', () => {
         tap(70 + 500 + 20, 33);                   // the 30-32 min marker sits at x = 570
         expect(onRange).toHaveBeenCalledTimes(1);
-        expect(onRange.mock.calls[0][0]).toEqual({ min: T0 + 26 * MIN, max: T0 + 36 * MIN });
+        expect(onRange.mock.calls[0][0]).toEqual({ min: T0 + 25 * MIN, max: T0 + 37 * MIN });
     });
 
     it('a marker zoom is clamped at the flight ends', () => {
         ov.setRange({ min: T0 + 40 * MIN, max: T0 + 50 * MIN });
-        tap(70 + 25, 33);                         // the 1-2 min marker at x = 86.7
-        expect(onRange.mock.calls[0][0]).toEqual({ min: T0, max: T0 + 10 * MIN });
+        tap(70 + 25, 33);                         // the 1-2 min marker at x = 86.7: -4 … 7 min
+        expect(onRange.mock.calls[0][0]).toEqual({ min: T0, max: T0 + 11 * MIN });
+    });
+
+    // ---- R13: clustered marks ----
+    const fills = () => ctx.calls.filter((c) => c[0] === 'fillText').map((c) => c[1]);
+    const setMarks = (marks) => {
+        ctx.calls.length = 0;
+        ov.setData({ times, alt: null, phases: [], marks, events: [] });
+    };
+    const mk = (kind, level, startMin, endMin, text, peak = 0) =>
+        ({ kind, level, reading: 'CHT 1', startMs: T0 + startMin * MIN, endMs: T0 + endMin * MIN, peak, text });
+
+    it('three marks within 20 px draw one ⚠ with the most severe text (danger) and " +2"', () => {
+        setMarks([mk('pull', null, 30, 32, 'CHT 3 22° above the others', 22),     // x 570
+            mk('limit', 'caution', 30.5, 33, 'CHT 1 caution', 440),                 // x 578
+            mk('limit', 'danger', 31, 34, 'CHT 2 danger', 470)]);                   // x 587
+        const t = fills();
+        expect(t.filter((x) => x === '!')).toHaveLength(1);
+        expect(t).toContain('CHT 2 danger +2');
+        expect(t).not.toContain('CHT 3 22° above the others');
+        expect(t).not.toContain('CHT 1 caution');
+        tap(570, 33);
+        expect(onRange.mock.calls[0][0]).toEqual({ min: T0 + 25 * MIN, max: T0 + 39 * MIN });
+    });
+
+    it('severity: caution over vs normal over pulling away; ties go to the larger |peak|', () => {
+        setMarks([mk('pull', null, 30, 32, 'pull', 40), mk('off', null, 30.2, 32, 'off small', 5),
+            mk('off', null, 30.4, 32, 'off big', -30)]);
+        expect(fills()).toContain('off big +2');
+        setMarks([mk('off', null, 30, 32, 'off', 30), mk('limit', 'caution', 30.4, 32, 'caution', 400)]);
+        expect(fills()).toContain('caution +1');
+    });
+
+    it('two marks with the same start are one ⚠ whose tap covers both', () => {
+        setMarks([mk('pull', null, 30, 31, 'A'), mk('off', null, 30, 33, 'B')]);
+        expect(fills().filter((x) => x === '!')).toHaveLength(1);
+        expect(fills()).toContain('B +1');
+        tap(570, 33);
+        expect(onRange.mock.calls[0][0]).toEqual({ min: T0 + 25 * MIN, max: T0 + 38 * MIN });
+    });
+
+    it('a long (20 min) mark: the tap shows all of it plus 5 min either side', () => {
+        setMarks([mk('limit', 'caution', 20, 40, 'CHT 1 caution')]);
+        tap(70 + 1000 / 3, 33);
+        expect(onRange.mock.calls[0][0]).toEqual({ min: T0 + 15 * MIN, max: T0 + 45 * MIN });
+    });
+
+    it('marks 100 px apart stay separate, each tap zooms to its own mark', () => {
+        setMarks([mk('limit', 'caution', 30, 31, 'CHT 1 caution'), mk('pull', null, 36, 37, 'CHT 4 20° below the others')]);
+        const t = fills();
+        expect(t.filter((x) => x === '!')).toHaveLength(2);
+        expect(t).toContain('CHT 4 20° below the others');
+        expect(t.some((x) => x.startsWith('CHT 1 ca') || x.startsWith('CHT 1 c'))).toBe(true);   // cut to fit, not overdrawn
+        tap(570, 33);
+        tap(670, 33);
+        expect(onRange.mock.calls.map((c) => c[0])).toEqual([
+            { min: T0 + 25 * MIN, max: T0 + 36 * MIN }, { min: T0 + 31 * MIN, max: T0 + 42 * MIN }]);
+    });
+
+    it('a resize that brings marks within 32 px merges them', () => {
+        setMarks([mk('limit', 'caution', 30, 31, 'A'), mk('limit', 'danger', 33, 34, 'B')]);   // 50 px apart
+        expect(fills().filter((x) => x === '!')).toHaveLength(2);
+        Object.defineProperty(canvas(), 'clientWidth', { configurable: true, value: 640 });     // 500 px axis: 25 px apart
+        ctx.calls.length = 0;
+        window.dispatchEvent(new Event('resize'));
+        expect(fills().filter((x) => x === '!')).toHaveLength(1);
+        expect(fills()).toContain('B +1');
     });
 
     it('a drag of +100 px that starts inside the frame pans by 100 / width × the whole span', () => {
