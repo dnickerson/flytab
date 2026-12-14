@@ -147,6 +147,13 @@ duplicates.
     plus the same sums over its **cruise** rows (below)
   - a **reduced series** for marks: qualifying rows every 10 s, with the 16 features and the 8
     outputs. A 3 h flight is about 1,000 rows.
+  - a **limits series** for limit marks (ruling R16, Dana 2026-12-13): rows with GPS speed > 70 kt
+    (glitch rows masked, as for the features) and RPM > 1800, at least 10 s apart, each with the
+    60 s trailing means of CHT 1–4, EGT 1–4, oil temp and oil pressure. Each mean uses only that
+    reading's own valid values (finite; CHT and EGT also non-zero) with the same half-window
+    minimum count, and is NaN otherwise. It does not depend on MP, fuel flow, altitude or carb
+    temp, so a missing or zero unrelated reading can no longer hide a limit exceedance; a missing
+    reading drops only its own mark.
 - Stored in a **new IndexedDB database `flytab-flight-normal`** (store `recordings`), keyed by file
   name + `size_bytes` + `modified_ms` from `/flights/list`.
   - Not localStorage: about 11 KB of sums plus the series per file is too much for 150+ files.
@@ -178,7 +185,9 @@ to learn normal (N of 10)".
 ### The look (Dana approved the mockups, 2026-12-13)
 
 Mockups, built from real data: `~/flytab-mockups/flight-data-2026-12-13/flight.png` and `list.png`
-(copies with their HTML sources in `docs/superpowers/specs/assets/2026-12-13-flight-data/`).
+(local copies with their HTML sources in `docs/superpowers/specs/assets/2026-12-13-flight-data/`,
+git-ignored, and in `~/flytab-private/flight-data-2026-12-13/`: they hold real flight data, which
+stays out of the public repo — ruling R17, Dana 2026-12-13).
 The HTML sources sit beside them (`flight.html`, `list.html`; Chart.js 4.4.1 from `web/lib`). Build to
 these. Dana: "much better for on the ground analysis".
 
@@ -272,7 +281,8 @@ these. Dana: "much better for on the ground analysis".
 
 ### Attention marks (call: rules and numbers to be tuned on all recorded flights before merge)
 
-Computed for airborne qualifying rows only. A finding needs its condition held **≥ 120 s**, which
+Rules 1 and 2 are computed for airborne qualifying rows only (the reduced series); rule 3 on the
+limits series (R16). A finding needs its condition held **≥ 120 s**, which
 covers settling after a power change. Overlapping findings of the same kind merge.
 
 1. **Cylinder off normal:**
@@ -284,7 +294,8 @@ covers settling after a power change. Overlapping findings of the same kind merg
 2. **Cylinder pulling away:** a cylinder's difference minus the mean difference of the other three
    exceeds 15 °F (CHT) or 50 °F (EGT).
 3. **Limit:** CHT, EGT, oil temp or oil pressure at caution or danger, by `EngineLimits.limits()`
-   (`web/shared/engine-limits.js`, the ENG page's rules).
+   (`web/shared/engine-limits.js`, the ENG page's rules), on the limits series (R16): every
+   airborne row at power, whatever the other sensors read.
    - Carb temp is not marked: carb-ice range covers most flights.
    - Oil pressure caution is marked; Dana knows its sender reads high since 10-02.
 4. **Pilot marks:** `event` column (`runup_start`/`runup_end`, `mag_L`/`mag_R`/`mag_BOTH`) as small
@@ -330,7 +341,10 @@ Thresholds are tuned until they are.
 
 - **Parity fixture.** A Python script in `tools/` fits the normal on 4 small real CSV excerpts with
   numpy and writes the coefficients and residual SDs to a JSON fixture. The JS fit must match within
-  1e-6 relative. Same pattern as `tests/sticky-valve-parity/`.
+  1e-6 relative. Same pattern as `tests/sticky-valve-parity/`, except that the excerpts and
+  `expected.json` are Dana's real flights and stay local (ruling R17): `tests/flight-normal-parity/fixtures/`
+  is git-ignored (copy in `~/flytab-private/flight-data-2026-12-13/parity-fixtures/`), and the parity
+  test skips, saying so, when the fixtures are absent.
 - **Unit tests:**
   - trailing averages over gaps and file starts
   - MP radio filter: a 5 s +3 inHg spike is removed; a real throttle step is kept

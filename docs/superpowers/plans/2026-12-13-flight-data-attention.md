@@ -41,7 +41,7 @@ Dana's approval of this plan is the go-ahead for local commits at the end of eac
 **Files:**
 - Commit (already modified): `web/cockpit/flight-plots.js`, `web/cockpit/flight-plots-data.js`, `web/style.css`, `web/app.js`, `android/app/build.gradle`, `docs/user-manual.md`, `web/user-manual.md`, `tests/cockpit/flight-plots-fixes.test.js`, `tests/cockpit/flight-plots-page.test.js`
 - Commit (new): `docs/superpowers/specs/2026-12-13-flight-data-attention-design.md`, this plan
-- Create: `docs/superpowers/specs/assets/2026-12-13-flight-data/` holding copies of `flight.png`, `list.png`, `flight.html`, `list.html`, `korl.json`, `trend.json` from `~/flytab-mockups/flight-data-2026-12-13/`
+- Create (local only, git-ignored since ruling R17): `docs/superpowers/specs/assets/2026-12-13-flight-data/` holding copies of `flight.png`, `list.png`, `flight.html`, `list.html`, `korl.json`, `trend.json` from `~/flytab-mockups/flight-data-2026-12-13/`
 
 - [ ] **Step 1:** `npx vitest run`. Expected: 218 files, 4043 tests passed.
 - [ ] **Step 2:** `cmp docs/user-manual.md web/user-manual.md`. Expected: no output.
@@ -168,7 +168,7 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 
 **Files:**
 - Create: `tools/freeze_flight_normal_parity_fixture.py`
-- Create: `tests/flight-normal-parity/fixtures/*.csv` (4 excerpts), `tests/flight-normal-parity/fixtures/expected.json`, `tests/flight-normal-parity/fixtures/README.md`
+- Create (local only, git-ignored since ruling R17): `tests/flight-normal-parity/fixtures/*.csv` (4 excerpts), `tests/flight-normal-parity/fixtures/expected.json`, `tests/flight-normal-parity/fixtures/README.md`
 - Create: `tests/flight-normal-parity/parity.test.js`
 
 **Interfaces:**
@@ -555,3 +555,10 @@ git status --short   # only capacitor.settings.gradle, node_modules and the pre-
 - [ ] **Step 3: Restore Dana's state.** Restore `flytab_plot_layout`, and leave `flytab_maintenance_log` as seeded unless a test changed it (put the original value back if so).
 - [ ] **Step 4: Dana's review.** Run `node tools/flight-normal-report.mjs` on the tablet's full folder and give Dana the marks table (flight, time, text). **Thresholds are tuned only on Dana's word**, each change going through Task 5's tests.
 - [ ] **Step 5:** Report with a receipt: commands, test counts, APK sha256s, screenshot paths, timings. Name what wasn't tested: portrait, real fingers, a flight being recorded live, the 12-03 CHT 2 offset if the report didn't show it.
+
+---
+
+## Rulings after the final whole-branch review (Dana, 2026-12-13)
+
+- **R16 — limit marks on every airborne row at power.** The final review found that limit marks used only rows that qualify for the model, so a missing or zero MP, fuel flow, altitude or carb temp (or a dead probe on another cylinder) hid a red-line exceedance. Dana chose: `FlightNormal.summarize` adds `series.limits = { t, cht: Float32Array(m*4), egt: Float32Array(m*4), oilT, oilP }` over rows with masked GPS speed > 70 kt and RPM > 1800, at least 10 s apart, each value the 60 s trailing mean of that reading's own valid values (finite; CHT/EGT non-zero), half-window minimum count; `FlightAttention.marks` takes limit marks from `series.limits` and off-normal/pull marks from the reduced series as before; the cache's record version is bumped so every recording is re-read once; `FlightNormalCache._valid` checks the new arrays. Same hold (120 s), merge gap, danger-over-caution and peak rules as before.
+- **R17 — real flight data stays out of git.** The parity excerpts, `expected.json`, the fixture README, the mockup assets (`korl.json`, `trend.json`, the PNG and HTML mockups) and `reports/` are git-ignored and were removed from the unpushed commits (backup branch `backup/flight-data-plots-pre-scrub-20261213`, local only; copies in `~/flytab-private/flight-data-2026-12-13/`). The parity test skips with a clear message when the fixtures are absent; the freeze tool still writes them locally.
