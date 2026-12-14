@@ -276,9 +276,21 @@ describe('dedupe', () => {
             expect(keep.map((r) => r.name)).toEqual([b.name]);
             expect([...hidden]).toEqual([a.name]);
         }
-        // neither route-named: the smaller name
-        const c = rec('20261027_1449Z.csv', 405, null, null, { error: 'x' }), d = rec('20261027_1451Z.csv', 405, null, null, { error: 'x' });
-        expect(FlightNormalCache.dedupe([d, c]).keep.map((r) => r.name)).toEqual([c.name]);
+    });
+    it('distinct unreadable files are never merged: two time-named or two route-named files of one size and date stay (R21 fix)', () => {
+        const five = ['1449Z', '1451Z', '1453Z', '1455Z', '1458Z'].map((t) => rec(`20261027_${t}.csv`, 405, null, null, { error: 'no data' }));
+        const r5 = FlightNormalCache.dedupe(five);
+        expect(r5.keep).toHaveLength(5);
+        expect(r5.hidden.size).toBe(0);
+        const a = rec('20261018_KN52-KN52.csv', 2621, null, null, { error: 'x' }), b = rec('20261018_KN52-KN52_2.csv', 2621, null, null, { error: 'x' });
+        expect(FlightNormalCache.dedupe([a, b]).keep).toHaveLength(2);
+    });
+    it('each route-named error file hides one time-named file of its size and date, at most', () => {
+        const t1 = rec('20261018_2243Z.csv', 7, null, null, { error: 'x' }), t2 = rec('20261018_2246Z.csv', 7, null, null, { error: 'x' });
+        const r1 = rec('20261018_KN52-KN52.csv', 7, null, null, { error: 'x' });
+        const { keep, hidden } = FlightNormalCache.dedupe([t2, r1, t1]);
+        expect(keep.map((r) => r.name).sort()).toEqual([t2.name, r1.name].sort());
+        expect([...hidden]).toEqual([t1.name]);
     });
     it('error records with another size or another date are kept apart', () => {
         const a = rec('20261018_2225Z.csv', 19856, null, null, { error: 'x' });

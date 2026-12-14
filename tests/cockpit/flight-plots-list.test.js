@@ -268,6 +268,20 @@ describe('FlightPlotsList table', () => {
         expect(note.textContent).toBe('');
     });
 
+    it('five header-only start attempts of one day (same size) count as five', () => {
+        const { host, list } = makeList();
+        const five = ['1449Z', '1451Z', '1453Z', '1455Z', '1458Z'].map((t) => rec(`20261027_${t}.csv`, { size: 405, error: 'no data' }));
+        list.render(five.map((r) => entry(r.name, 405)), five, MI, []);
+        expect(host.querySelector('.fp-nodata').textContent).toBe('5 recordings have no engine data (not shown)');
+    });
+
+    it('two route-named no-data files of one size and date count as two', () => {
+        const { host, list } = makeList();
+        const a = rec('20261018_KN52-KN52.csv', { size: 50, error: 'no data' }), b = rec('20261018_KN52-KN52_2.csv', { size: 50, error: 'no data' });
+        list.render([a, b].map((r) => entry(r.name, 50)), [a, b], MI, []);
+        expect(host.querySelector('.fp-nodata').textContent).toBe('2 recordings have no engine data (not shown)');
+    });
+
     it('a no-data copy (same size and date, route name) counts once', () => {
         const { host, list } = makeList();
         const a = rec('20261018_2225Z.csv', { size: 19856, error: 'no data' }), b = rec('20261018_KN52-20NR.csv', { size: 19856, error: 'no data' });

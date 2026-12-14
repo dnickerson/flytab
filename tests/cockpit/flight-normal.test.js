@@ -410,8 +410,13 @@ describe('why a row has no normal (ruling R20)', () => {
         expect(R(make(100, { speed_kts: () => 70 }), 50)).toBe('On the ground or low power');
         expect(R(make(100, { RPM: () => 1800 }), 50)).toBe('On the ground or low power');
         expect(R(make(100, { RPM: () => NaN }), 50)).toBe('On the ground or low power');
-        expect(R(make(100, { speed_kts: () => NaN }), 50)).toBe('On the ground or low power');
-        expect(R(make(100, {}, ['speed_kts']), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { RPM: () => NaN, speed_kts: () => NaN }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { RPM: () => 1700, speed_kts: () => NaN }), 50)).toBe('On the ground or low power');
+    });
+    it('GPS speed missing at power is not "on the ground" (ruling R21): it comes before fuel flow', () => {
+        expect(R(make(100, { speed_kts: () => NaN }), 50)).toBe('No normal: GPS speed missing');
+        expect(R(make(100, {}, ['speed_kts']), 50)).toBe('No normal: GPS speed missing');
+        expect(R(make(100, { speed_kts: () => NaN, 'Fuel Flow': () => 0, MP: () => 0 }), 50)).toBe('No normal: GPS speed missing');
     });
     it('the first required input that is missing at the row, in order', () => {
         expect(R(make(100, { 'Fuel Flow': () => 0 }), 50)).toBe('No normal: fuel flow reads 0');
@@ -459,6 +464,13 @@ describe('stretches with no normal (ruling R20)', () => {
         expect(S(d, mask(400, (i) => i < 330))).toEqual([
             { startMs: at(0), endMs: at(180), reason: 'On the ground or low power' },
             { startMs: at(180), endMs: at(329), reason: 'No normal: fuel flow reads 0' },
+        ]);
+    });
+    it('a Stratux dropout at power is airborne, not ground: its own part, "GPS speed missing" (R21)', () => {
+        const d = make(400, { speed_kts: (i) => (i < 180 ? 10 : i >= 250 && i < 330 ? NaN : 120) });
+        expect(S(d, mask(400, (i) => i < 120 || (i >= 250 && i < 360)))).toEqual([
+            { startMs: at(0), endMs: at(119), reason: 'On the ground or low power' },
+            { startMs: at(250), endMs: at(359), reason: 'No normal: GPS speed missing' },
         ]);
     });
     it('a ground or airborne flicker under 30 s joins its neighbour', () => {

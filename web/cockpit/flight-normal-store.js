@@ -165,20 +165,38 @@ class FlightNormalCache {
     }
 
     /**
-     * One recording per flight: same size, firstMs and lastMs is a duplicate. A record with an
-     * error has no times: same size and the same date prefix (YYYYMMDD) is a duplicate (ruling R20),
-     * never merged with a readable record. Either way the route-named file wins, then the smaller name.
+     * One recording per flight: same size, firstMs and lastMs is a duplicate; the route-named file
+     * wins, then the smaller name. A record with an error has no times (R20, R21): it is a copy only
+     * of a file of the same size and date prefix (YYYYMMDD) where exactly one of the two is
+     * route-named (the recorder's start-time file and its route-named copy). Each route-named error
+     * record hides at most one start-time-named one (the smallest name first); two start-time-named
+     * or two route-named files are never merged (five header-only start attempts of one day are
+     * five), and an error record never merges with a readable one.
      */
     static dedupe(records) {
         const byKey = new Map(), keep = [], hidden = new Set();
+        const errors = new Map();                     // size|date -> { route: [], time: [] }
         for (const r of records) {
-            const key = r.error ? `error|${r.size}|${String(r.name).slice(0, 8)}` : `${r.size}|${r.firstMs}|${r.lastMs}`;
+            if (r.error) {
+                const key = `${r.size}|${String(r.name).slice(0, 8)}`;
+                if (!errors.has(key)) errors.set(key, { route: [], time: [] });
+                errors.get(key)[FlightNormalCache.ROUTE_RE.test(r.name) ? 'route' : 'time'].push(r);
+                continue;
+            }
+            const key = `${r.size}|${r.firstMs}|${r.lastMs}`;
             const cur = byKey.get(key);
             if (!cur) { byKey.set(key, r); continue; }
             const a = FlightNormalCache.ROUTE_RE.test(cur.name), b = FlightNormalCache.ROUTE_RE.test(r.name);
             const winner = (b && !a) || (a === b && r.name < cur.name) ? r : cur;
             hidden.add((winner === r ? cur : r).name);
             byKey.set(key, winner);
+        }
+        const byName = (x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0);
+        for (const { route, time } of errors.values()) {
+            route.sort(byName);
+            time.sort(byName);
+            keep.push(...route);
+            time.forEach((r, k) => { if (k < route.length) hidden.add(r.name); else keep.push(r); });
         }
         keep.push(...byKey.values());
         keep.sort((x, y) => (x.firstMs ?? Infinity) - (y.firstMs ?? Infinity) || (x.name < y.name ? -1 : 1));

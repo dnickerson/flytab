@@ -186,17 +186,18 @@ class FlightNormal {
     static NO_NORMAL_MIN_MS = 30000;
 
     /**
-     * Why row i of rows() output has no normal (ruling R20), first match wins:
-     * "On the ground or low power" when RPM <= 1800 or speed <= 70 kt (either missing counts; in a
-     * GPS-glitch row the masked speed is not read, so a glitch in flight is not "on the ground");
-     * then the first required input missing at the row: fuel flow 0 (or blank), MP 0 or blank,
-     * carb temp blank, a GPS glitch, the mixture state not LEAN / PEAK / RICH; otherwise
-     * "No normal: averages filling" (the trailing 60 s / 300 s windows are still filling, e.g.
-     * after a gap or a dropout).
+     * Why row i of rows() output has no normal (rulings R20, R21), first match wins:
+     * "On the ground or low power" when RPM <= 1800 (or missing) or the GPS speed is <= 70 kt;
+     * then the first required input missing at the row: GPS speed (blank at RPM > 1800: a Stratux
+     * link drop in flight is not "on the ground", R21; a GPS-glitch row, whose speed is masked,
+     * is left to "GPS glitch"), fuel flow 0 (or blank), MP 0 or blank, carb temp blank, a GPS
+     * glitch, the mixture state not LEAN / PEAK / RICH; otherwise "No normal: averages filling"
+     * (the trailing 60 s / 300 s windows are still filling, e.g. after a gap or a dropout).
      */
     static noNormalReason(rows, i) {
         const w = rows.why;
-        if (!(rows.rpm[i] > 1800) || (!w.glitch[i] && !(rows.spd[i] > 70))) return 'On the ground or low power';
+        if (FlightNormal._ground(rows, i)) return 'On the ground or low power';
+        if (!w.glitch[i] && !Number.isFinite(rows.spd[i])) return 'No normal: GPS speed missing';
         const ff = w.ff[i];
         if (!(Number.isFinite(ff) && ff !== 0)) return 'No normal: fuel flow reads 0';
         if (!Number.isFinite(w.mp[i])) return 'No normal: MP missing';
@@ -206,9 +207,12 @@ class FlightNormal {
         return 'No normal: averages filling';
     }
 
-    /** True when row i is on the ground or at low power (noNormalReason's first test). */
+    /**
+     * True when row i is on the ground or at low power (noNormalReason's first test): RPM <= 1800
+     * or missing, or a GPS speed of 70 kt or less. A missing speed is not ground (R21).
+     */
     static _ground(rows, i) {
-        return !(rows.rpm[i] > 1800) || (!rows.why.glitch[i] && !(rows.spd[i] > 70));
+        return !(rows.rpm[i] > 1800) || rows.spd[i] <= 70;
     }
 
     /**
