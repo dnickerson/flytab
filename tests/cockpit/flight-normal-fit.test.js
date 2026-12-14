@@ -408,7 +408,7 @@ describe('summarize', () => {
         expect(L.t.length).toBe(0);
     });
 
-    it('limits series: rows at speed > 70 and RPM > 1800, 10 s apart, each reading its own 60 s mean (ruling R16)', () => {
+    it('limits series: rows at speed > 70 and RPM > 1800, 10 s apart, each reading its own 60 s mean over rows in the set (rulings R16, R18)', () => {
         // speed 60 for rows 200-399, RPM 1700 for rows 600-799; CHT 2 0 (dead) from row 900 on
         const data = make(1200, {
             'speed_kts': (i) => (i >= 200 && i < 400 ? 60 : 125 + 15 * Math.sin(i / 71)),
@@ -419,10 +419,16 @@ describe('summarize', () => {
         const L = N.summarize(data).series.limits;
         const times = data.times, half = F.halfWindowCount(F.rowStepMs(times), 60000);
         const sp = data.columns['speed_kts'], rpm = data.columns['RPM'];
+        // R18: only rows in the limits set enter the means (and CHT/EGT 0 is missing)
+        const inSet = (i) => sp[i] > 70 && rpm[i] > 1800;
+        const nz = (c) => Float64Array.from(c, (v, i) => (!inSet(i) || v === 0 ? NaN : v));
+        const own = (c) => Float64Array.from(c, (v, i) => (!inSet(i) ? NaN : v));
+        // CHT 1 is never 0 here, so its mean is finite exactly when any reading's is
+        const cht1 = F.trailingMean(times, nz(data.columns['CHT 1']), 60000, half);
         const kept = [];
         let last = -Infinity;
         for (let i = 0; i < times.length; i++) {
-            if (!(sp[i] > 70 && rpm[i] > 1800) || times[i] < last + 10000) continue;
+            if (!inSet(i) || times[i] < last + 10000 || !Number.isFinite(cht1[i])) continue;
             kept.push(i); last = times[i];
         }
         expect(L.t.length).toBe(kept.length);
@@ -430,10 +436,9 @@ describe('summarize', () => {
         expect(L.egt.length).toBe(kept.length * 4);
         expect(L.oilT.length).toBe(kept.length);
         expect(L.oilP.length).toBe(kept.length);
-        const nz = (c) => Float64Array.from(c, (v) => (v === 0 ? NaN : v));
         const cht2 = F.trailingMean(times, nz(data.columns['CHT 2']), 60000, half);
         const egt4 = F.trailingMean(times, nz(data.columns['EGT 4']), 60000, half);
-        const oilP = F.trailingMean(times, data.columns['Oil Pressure'], 60000, half);
+        const oilP = F.trailingMean(times, own(data.columns['Oil Pressure']), 60000, half);
         kept.forEach((i, k) => {
             expect(L.t[k]).toBe(times[i]);
             expect(sp[i] > 70 && rpm[i] > 1800).toBe(true);
@@ -465,13 +470,17 @@ describe('summarize', () => {
         }
     });
 
-    it('limits series masks GPS-glitch rows (their speed is not a reading)', () => {
-        // speed 60 throughout except a 5 s burst reading 150 kt; altitude 5000
-        const over = { 'speed_kts': (i) => (i >= 400 && i < 405 ? 150 : 60), 'altitude_ft': () => 5000 };
+    it('limits series masks GPS-glitch rows (their speed is not a reading, so they stay out of the means)', () => {
+        // 120 kt throughout; a 5 s burst where CHT 1 reads 900; altitude 5000
+        const over = { 'speed_kts': () => 120, 'altitude_ft': () => 5000, 'CHT 1': (i) => (i >= 400 && i < 405 ? 900 : 350) };
+        const cht1 = (L) => [...L.cht].filter((_, k) => k % 4 === 0).filter(Number.isFinite);
         const plain = N.summarize(make(900, over)).series.limits;
-        expect(plain.t.length).toBe(1);                       // control: without the glitch the burst counts
+        expect(Math.max(...cht1(plain))).toBeGreaterThan(350);   // control: the burst rows count
+        // the same burst while the altitude glitches (masked rows): not in the set, not in any mean
         const glitch = N.summarize(make(900, { ...over, 'altitude_ft': (i) => (i >= 400 && i < 405 ? 9000 : 5000) })).series.limits;
-        expect(glitch.t.length).toBe(0);
+        expect(cht1(glitch).length).toBeGreaterThan(50);
+        expect(cht1(glitch).every((v) => v === 350)).toBe(true);
+        expect([...glitch.t].some((t) => t >= T0 + 400000 && t < T0 + 405000)).toBe(false);
     });
 
     it('missing oil columns give NaN oil means', () => {

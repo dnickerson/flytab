@@ -199,6 +199,47 @@ describe('limit marks cover every airborne row at power (ruling R16)', () => {
         expect(m[0].startMs).toBeGreaterThanOrEqual(T0 + 600000);
         expect(m[0].endMs).toBeLessThan(T0 + 1260000);
     });
+    it('R18: a mark right after takeoff that the qualifying series gives is kept (cool ground-roll rows stay out of the mean)', () => {
+        // 400 s taxi (10 kt, 1000 RPM), 30 s takeoff roll (40 kt, 2650 RPM) with CHT 1 340, then
+        // airborne at 2400 RPM: CHT 1 at 395 (caution 380) for 135 s, then 360
+        const L = 430;
+        const data = flight({
+            'speed_kts': (i) => (i < 400 ? 10 : i < L ? 40 : 125 + 15 * Math.sin(i / 71)),
+            'RPM': (i) => (i < 400 ? 1000 : i < L ? 2650 : 2400 + 50 * Math.sin(i / 53)),
+            'CHT 1': (i) => (i < L ? 340 : i < L + 135 ? 395 : 360),
+        });
+        const ser = FlightNormal.summarize(data).series;
+        // the old behaviour: limit marks on the qualifying series' own 60 s means
+        const old = { t: Float64Array.from(ser.t), cht: new Float32Array(ser.t.length * 4), egt: new Float32Array(ser.t.length * 4),
+            oilT: Float32Array.from(ser.oilT), oilP: Float32Array.from(ser.oilP) };
+        for (let k = 0; k < ser.t.length; k++) for (let c = 0; c < 4; c++) {
+            old.cht[k * 4 + c] = ser.ybar[k * 8 + c];
+            old.egt[k * 4 + c] = ser.ybar[k * 8 + 4 + c];
+        }
+        const oldMarks = A.marks(null, { ...ser, limits: old }, LIMITS);
+        expect(oldMarks.map((m) => m.text)).toEqual(['CHT 1 caution']);
+        const m = A.marks(null, ser, LIMITS);
+        expect(m.map((x) => x.text)).toEqual(['CHT 1 caution']);
+        expect(m[0].endMs - m[0].startMs).toBeGreaterThanOrEqual(120000);
+        // the two series sample every 10 s from different first rows: starts agree within one step
+        expect(m[0].startMs).toBeLessThanOrEqual(oldMarks[0].startMs + 10000);
+        expect(m[0].endMs).toBeGreaterThanOrEqual(oldMarks[0].endMs - 10000);
+        expect(m[0].peak).toBe(395);
+    });
+
+    it('R18: limits means average only rows in the limits set', () => {
+        // a 60 kt stretch with CHT 1 at 0-free 200 F must not pull the airborne mean down
+        const data = flight({
+            'speed_kts': (i) => (i >= 900 && i < 960 ? 60 : 125),
+            'CHT 1': (i) => (i >= 900 && i < 960 ? 200 : 350),
+        });
+        const L = FlightNormal.summarize(data).series.limits;
+        for (let k = 0; k < L.t.length; k++) {
+            const v = L.cht[k * 4];
+            if (Number.isFinite(v)) expect(v).toBe(350);
+        }
+    });
+
     it('limit marks come from series.limits, never from the reduced series', () => {
         const s = series(300, (i, y) => { y[0] = 450; });
         delete s.limits;

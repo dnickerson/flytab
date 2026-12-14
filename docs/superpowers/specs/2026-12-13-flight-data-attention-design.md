@@ -150,8 +150,10 @@ duplicates.
   - a **limits series** for limit marks (ruling R16, Dana 2026-12-13): rows with GPS speed > 70 kt
     (glitch rows masked, as for the features) and RPM > 1800, at least 10 s apart, each with the
     60 s trailing means of CHT 1–4, EGT 1–4, oil temp and oil pressure. Each mean uses only that
-    reading's own valid values (finite; CHT and EGT also non-zero) with the same half-window
-    minimum count, and is NaN otherwise. It does not depend on MP, fuel flow, altitude or carb
+    reading's own valid values (finite; CHT and EGT also non-zero) over rows in the limits set
+    (R18: takeoff roll, taxi and idle descent never enter it), with the same half-window minimum
+    count, and is NaN otherwise; a row whose means are all NaN is skipped before the 10 s spacing
+    (R18). It does not depend on MP, fuel flow, altitude or carb
     temp, so a missing or zero unrelated reading can no longer hide a limit exceedance; a missing
     reading drops only its own mark.
 - Stored in a **new IndexedDB database `flytab-flight-normal`** (store `recordings`), keyed by file

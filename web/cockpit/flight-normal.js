@@ -362,7 +362,8 @@ class FlightNormal {
      * qualifying rows at least 10 s apart (with 60 s means of oil temp and pressure).
      * series.limits (ruling R16) is for limit marks: rows at glitch-masked speed > 70 kt and
      * RPM > 1800, at least 10 s apart, each value the 60 s trailing mean of that reading's own
-     * valid values (finite; CHT and EGT also non-zero), NaN under half a window of them. It needs
+     * valid values (finite; CHT and EGT also non-zero) over rows in that set only (R18), NaN
+     * under half a window of them. It needs
      * no MP, fuel flow, altitude or carb temp, so a dropout there never hides an exceedance.
      * A ground-only recording gets empty sums and an empty series (limits included).
      */
@@ -408,7 +409,7 @@ class FlightNormal {
             ser.oilT[k] = oilT[i];
             ser.oilP[k] = oilP[i];
         });
-        ser.limits = FlightNormal._limitsSeries(data, rows, half60, oilT, oilP);
+        ser.limits = FlightNormal._limitsSeries(data, rows, half60);
         result.series = ser;
         return result;
     }
@@ -418,38 +419,50 @@ class FlightNormal {
             oilT: new Float32Array(0), oilP: new Float32Array(0) };
     }
 
-    /** series.limits for summarize (ruling R16); oilT / oilP are the 60 s oil means already computed. */
-    static _limitsSeries(data, rows, half60, oilT, oilP) {
+    /**
+     * series.limits for summarize (rulings R16, R18). The limits set is every row at glitch-masked
+     * speed > 70 kt and RPM > 1800; the series keeps such rows at least 10 s apart, skipping rows
+     * whose ten means are all NaN (as the qualifying series skips rows without means). Each value is
+     * the 60 s trailing mean of that reading over rows in the limits set only (R18: takeoff roll,
+     * taxi and idle descent never enter it, as windowMeans uses qualifying rows only), valid values
+     * only (finite; CHT and EGT also non-zero), NaN under half60 of them.
+     */
+    static _limitsSeries(data, rows, half60) {
         const times = data.times, n = rows.n;
+        const inSet = new Uint8Array(n);
+        for (let i = 0; i < n; i++) if (rows.spd[i] > 70 && rows.rpm[i] > 1800) inSet[i] = 1;
+        // zeroMissing: a CHT/EGT probe reads 0 when it is dead or missing, not a reading
+        const mean = (name, zeroMissing) => {
+            const c = data.columns[name];
+            if (!c) return null;
+            const v = Float64Array.from(c, (x, i) => (!inSet[i] || (zeroMissing && x === 0) ? NaN : x));
+            return FlightPlotsData.trailingMean(times, v, 60000, half60);
+        };
+        const cols = [];                                   // CHT 1-4, EGT 1-4, oil temp, oil pressure
+        for (let c = 1; c <= 4; c++) cols.push(mean(`CHT ${c}`, true));
+        for (let c = 1; c <= 4; c++) cols.push(mean(`EGT ${c}`, true));
+        cols.push(mean('Oil Temp', false), mean('Oil Pressure', false));
+        // Like the qualifying series, a row whose means are all NaN (the first half window after
+        // the set starts) is skipped before the 10 s spacing, so both series start on the same row.
         const kept = [];
         let last = -Infinity;
         for (let i = 0; i < n; i++) {
-            if (!(rows.spd[i] > 70 && rows.rpm[i] > 1800) || rows.t[i] < last + 10000) continue;
+            if (!inSet[i] || rows.t[i] < last + 10000) continue;
+            if (!cols.some((col) => col && Number.isFinite(col[i]))) continue;
             kept.push(i);
             last = rows.t[i];
         }
         const m = kept.length;
         const lim = { t: new Float64Array(m), cht: new Float32Array(m * 4), egt: new Float32Array(m * 4),
             oilT: new Float32Array(m), oilP: new Float32Array(m) };
-        if (!m) return lim;
-        // a probe reads 0 when it is dead or missing: not a reading
-        const mean = (name) => {
-            const c = data.columns[name];
-            if (!c) return null;
-            const v = Float64Array.from(c, (x) => (x === 0 ? NaN : x));
-            return FlightPlotsData.trailingMean(times, v, 60000, half60);
-        };
-        for (let c = 0; c < 4; c++) {
-            const cht = mean(`CHT ${c + 1}`), egt = mean(`EGT ${c + 1}`);
-            kept.forEach((i, k) => {
-                lim.cht[k * 4 + c] = cht ? cht[i] : NaN;
-                lim.egt[k * 4 + c] = egt ? egt[i] : NaN;
-            });
-        }
         kept.forEach((i, k) => {
             lim.t[k] = rows.t[i];
-            lim.oilT[k] = oilT[i];
-            lim.oilP[k] = oilP[i];
+            for (let c = 0; c < 4; c++) {
+                lim.cht[k * 4 + c] = cols[c] ? cols[c][i] : NaN;
+                lim.egt[k * 4 + c] = cols[4 + c] ? cols[4 + c][i] : NaN;
+            }
+            lim.oilT[k] = cols[8] ? cols[8][i] : NaN;
+            lim.oilP[k] = cols[9] ? cols[9][i] : NaN;
         });
         return lim;
     }
