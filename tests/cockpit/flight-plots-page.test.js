@@ -62,7 +62,14 @@ function setup() {
 const page = () => document.querySelector('.fp-page');
 const q = (sel) => [...page().querySelectorAll(sel)];
 const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+/** Edit charts mode on (the ✕ / + / remove controls live there since Task 10). */
+const editOn = () => { if (!fp._editing) click(q('.fp-edit-charts')[0]); };
+const editOff = () => { if (fp._editing) click(q('.fp-edit-charts')[0]); };
+/** Lane i's legend keys as { name: value } (Task 10: the keys are the readout). */
+const keyVals = (i) => Object.fromEntries([...q('.fp-block')[i].querySelectorAll('.fp-lkey')]
+    .map((k) => [k.querySelector('.fp-lkey-name').textContent, k.querySelector('.fp-lkey-val').textContent]));
 const pickerAdd = (chartIdx, side, name) => {
+    editOn();
     click(q('.fp-block')[chartIdx].querySelector(`.fp-add-${side}`));
     const r = q('.fp-picker-row').find((e) => e.textContent === name);
     click(r);
@@ -116,18 +123,25 @@ describe('FlightPlots page', () => {
         expect(ds['RPM|yLeft']).toBe('#15181d');
         expect(ds['CHT 3|yRight']).toBe('#008a6e');
         expect(ds['RPM|yRight']).toBe('#7c8796');
+        expect(q('.fp-chip')).toHaveLength(0);   // no chips outside Edit charts
+        editOn();
         const chips = q('.fp-chip').map((c) => c.style.borderColor);
         expect(chips).toHaveLength(5);
+        // the keys' swatches carry the same colours as the lines
+        editOff();
+        const sw = [...q('.fp-block')[0].querySelectorAll('.fp-lkey-sw')].map((e) => e.style.background);
+        expect(sw).toHaveLength(5);
+        expect(sw[0]).toMatch(/27, 100, 190|#1b64be/);   // CHT 1 blue
     });
 
     it('every chart gives its y axes the same fixed width so the time axes line up', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
-        expect(FlightPlots.Y_AXIS_WIDTH).toBe(56);
+        expect(FlightPlots.Y_AXIS_WIDTH).toBe(58);
         for (const c of StubChart.instances) {
             for (const id of ['yLeft', 'yRight']) {
                 const scale = { width: 31 };
                 c.options.scales[id].afterFit(scale);
-                expect(scale.width).toBe(56);
+                expect(scale.width).toBe(58);
             }
         }
     });
@@ -163,6 +177,7 @@ describe('FlightPlots page', () => {
 
     it('at most 4 charts', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
+        editOn();   // + Add chart is shown in Edit charts mode only
         for (let i = 0; i < 5; i++) {
             const b = q('.fp-add-chart')[0];
             if (!b.hidden) click(b);
@@ -221,16 +236,15 @@ describe('FlightPlots page', () => {
         expect(JSON.parse(localStorage.flytab_plot_layout)[0].left).toEqual(['ml_score', 'RPM']);
     });
 
-    it('readout shows a dash for a blank reading', async () => {
+    it('the keys show a dash for a blank reading', async () => {
         const rows = [row(0), { ...row(1), 'EGT 1': '' }, row(2), row(3)];
         files['20261207_KLKR-KLKR.csv'] = csv(HDR, rows);
         await fp.open('20261207_KLKR-KLKR.csv');
         fp._setReadout(fp._data.times[1]);
-        const text = page().querySelector('.fp-readout').textContent;
-        expect(text).toContain('EGT 1 —');
-        expect(text).toContain('CHT 1 371');
-        expect(text).toMatch(/^15:01:00Z/);
-        expect(text).not.toContain('NaN');
+        expect(fp._readoutT).toBe(Date.UTC(2026, 11, 7, 15, 1, 0));
+        expect(keyVals(1)['Cyl 1']).toBe('—');      // EGT lane
+        expect(keyVals(0)['Cyl 1']).toBe('371°');   // CHT lane
+        expect(page().textContent).not.toContain('NaN');
     });
 
     it('untrusted text stays text', async () => {
@@ -240,6 +254,9 @@ describe('FlightPlots page', () => {
         pickerAdd(0, 'left', evil);
         expect(page().querySelector('img')).toBeNull();
         expect(q('.fp-chip').some((c) => c.textContent === evil)).toBe(true);
+        editOff();
+        expect(Object.keys(keyVals(0))).toContain(evil);
+        expect(page().querySelector('img')).toBeNull();
     });
 
     it('no limit on readings', async () => {
@@ -251,6 +268,7 @@ describe('FlightPlots page', () => {
         await fp.open('20261207_KLKR-KLKR.csv');
         const { plottable } = fp._data;
         expect(plottable.length).toBeGreaterThan(8);
+        editOn();
         click(q('.fp-block')[0].querySelector('.fp-add-left'));
         for (const n of plottable) {
             const row_ = q('.fp-picker-row').find((e) => e.textContent === n);
@@ -259,9 +277,10 @@ describe('FlightPlots page', () => {
             click(q('.fp-block')[0].querySelector('.fp-add-left'));
         }
         expect(fp._charts[0].config.data.datasets).toHaveLength(plottable.length);
+        editOff();
         fp._setReadout(fp._data.times[0]);
-        const text = page().querySelector('.fp-readout').textContent;
-        for (const n of plottable) expect(text).toContain(n + ' ');
+        const vals = keyVals(0);
+        for (const n of plottable) expect(vals[n], n).toMatch(/^5/);
     });
 
     it('hide destroys charts and drops data', async () => {
@@ -296,6 +315,8 @@ describe('FlightPlots page', () => {
         await fp.open('20261207_KLKR-KLKR.csv');
         pickerAdd(0, 'left', 'RPM');
         expect(q('.fp-remove-chart')[0].hidden).toBe(true);
+        click(q('.fp-add-chart')[0]);
+        expect(q('.fp-remove-chart').map((b) => b.hidden)).toEqual([false, false]);
     });
 
     it('hides Leaflet map controls while visible and restores them on hide', async () => {
@@ -311,17 +332,22 @@ describe('FlightPlots page', () => {
         expect(lc.style.display).toBe('');
     });
 
-    it('readout text follows layout edits', async () => {
+    it('the keys follow layout edits', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
         fp._setReadout(fp._data.times[1]);
         pickerAdd(0, 'left', 'RPM');
-        expect(page().querySelector('.fp-readout').textContent).toContain('RPM 2401');
+        editOff();
+        expect(keyVals(0).RPM).toBe('2,401');
+        editOn();
         click(q('.fp-chip').find((c) => c.textContent === 'RPM'));
-        expect(page().querySelector('.fp-readout').textContent).not.toContain('RPM');
+        editOff();
+        expect(keyVals(0)).not.toHaveProperty('RPM');
+        expect(keyVals(0)['Cyl 1']).toBe('371°');
     });
 
     it('open() with a bad name closes the picker', async () => {
         await fp.open('20261207_KLKR-KLKR.csv');
+        editOn();
         click(q('.fp-add-left')[0]);
         const row_ = q('.fp-picker-row')[0];
         await fp.open('../x.csv');
@@ -444,6 +470,7 @@ describe('review fixes', () => {
         const long = 'L'.repeat(65);
         files['20261207_KLKR-KLKR.csv'] = csv(HDR + ',' + long, [{ ...row(0), [long]: '5' }, { ...row(1), [long]: '6' }]);
         await fp.open('20261207_KLKR-KLKR.csv');
+        editOn();
         click(q('.fp-block')[0].querySelector('.fp-add-left'));
         const names = q('.fp-picker-row').map((e) => e.textContent);
         expect(names).toContain('RPM');

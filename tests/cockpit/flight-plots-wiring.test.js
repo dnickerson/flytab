@@ -68,10 +68,10 @@ describe('MORE menu and app', () => {
         expect(block).toMatch(/\bflightPlots: this\.flightPlots,/);
         expect(app.indexOf('this.flightPlots = new FlightPlots();')).toBeLessThan(start);
     });
-    it('version is at least v13.44 (the release with the title bar and overview strip)', () => {
+    it('version is at least v13.45 (the release with the lanes: legend keys, vs normal, smoothing, shading)', () => {
         const m = /FLYTAB_VERSION = 'v(\d+)\.(\d+)'/.exec(readFileSync('web/app.js', 'utf8'));
         expect(m).not.toBeNull();
-        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1344);   // build.sh's versionCode
+        expect(Number(m[1]) * 100 + Number(m[2])).toBeGreaterThanOrEqual(1345);   // build.sh's versionCode
     });
 });
 

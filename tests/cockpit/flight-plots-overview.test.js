@@ -408,12 +408,13 @@ describe('title bar', () => {
         expect(q('.logbook-header .fp-close')).toHaveLength(1);
     });
 
-    it('the dropped-rows note is a line under the title, not in the readout', async () => {
+    it('the dropped-rows note is a line under the title, not in the lane keys', async () => {
         files['20261022_KLKR-KORL.csv'] = flightCsv().replace('\n14:03:00,', '\n14:01:30,2026-10-22,1,1,1,1,,\n14:03:00,');
         await fp.open('20261022_KLKR-KORL.csv');
         expect(fp._noteEl.textContent).toBe('1 row out of time order not shown');
         expect(fp._noteEl.style.display).not.toBe('none');
-        expect(q('.fp-readout')[0].textContent).not.toMatch(/out of time order/);
+        expect(q('.fp-charts')[0].textContent).not.toMatch(/out of time order/);
+        expect(q('.fp-readout')).toHaveLength(0);   // the separate readout line is gone (Task 10)
         await fp.open('20261022_1402Z.csv');
         expect(fp._noteEl.textContent).toBe('');
         expect(fp._noteEl.style.display).toBe('none');

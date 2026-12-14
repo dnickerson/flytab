@@ -85,13 +85,30 @@ describe('Flight Data CSS', () => {
         }
     });
 
-    it('segmented controls are 30-48 px tall (list CHT | EGT, plot − | + | Whole flight)', () => {
+    it('segmented controls are 30-48 px tall (list CHT | EGT, plot − | + | Whole flight, Raw | 30 s average, Actual | vs normal)', () => {
         const px = (v) => Number(/^(\d+)px$/.exec(v || '')?.[1]);
-        for (const sel of ['.fp-seg', '.fp-page .fp-zoom-seg']) {
+        for (const sel of ['.fp-seg', '.fp-page .fp-zoom-seg', '.fp-page .fp-smooth', '.fp-mode']) {
             const h = rule(sel)['height'] === 'var(--fp-touch)' ? 48 : px(rule(sel)['height']);
             expect(h, sel).toBeGreaterThanOrEqual(30);
             expect(h, sel).toBeLessThanOrEqual(48);
         }
+    });
+
+    it('Edit charts controls (✕ chip per reading, + per axis, remove chart) are 48 px targets', () => {
+        expect(rule('.fp-chip')['min-height']).toBe('var(--fp-touch)');
+        const d = rule('.fp-add, .fp-remove-chart');
+        expect(d['min-height']).toBe('var(--fp-touch)');
+        expect(d['min-width']).toBe('var(--fp-touch)');
+    });
+
+    it('lane header: chart name 14/700, legend 14 with the value 600, unit 12; header 34 px', () => {
+        expect(rule('.fp-lane-name')['font-size']).toBe('14px');
+        expect(rule('.fp-lane-name')['font-weight']).toBe('700');
+        expect(rule('.fp-lkey')['font-size']).toBe('14px');
+        expect(rule('.fp-lkey-val')['font-weight']).toBe('600');
+        expect(rule('.fp-lkey-unit')['font-size']).toBe('12px');
+        expect(rule('.fp-lane-head')['min-height']).toBe('34px');
+        expect(BLOCK).not.toMatch(/\.fp-readout\b/);
     });
 
     it('the overview strip is 78 px on the panel colour; the route title is 24/700', () => {
@@ -154,7 +171,13 @@ describe('Flight Data chart colours and text', () => {
             muted: d['--fp-muted'], rule: d['--fp-rule'], grid: d['--fp-grid'], amber: d['--fp-amber'] });
     });
 
-    it('ticks are 14 px bold dark text, no legend; readout line is the accent', async () => {
+    it("the lanes' hex constants are the .fp-page custom properties", () => {
+        const d = rule('.fp-page');
+        expect(FlightPlots.COLORS).toEqual({ ink: d['--fp-ink'], ink2: d['--fp-ink-2'], muted: d['--fp-muted'],
+            grid: d['--fp-grid'], amber: d['--fp-amber'] });
+    });
+
+    it('ticks are 12/500 Roboto (ink-2 left and time, muted right), no legend, 1.75 px lines, an ink cursor', async () => {
         const configs = [];
         globalThis.Chart = class { constructor(c, cfg) { configs.push(cfg); this.options = cfg.options; } update() {} destroy() {} };
         const header = 'Zulu_Time,date,CHT 1,EGT 1';
@@ -165,13 +188,24 @@ describe('Flight Data chart colours and text', () => {
         await fp.open('a.csv');
         expect(configs.length).toBe(2);
         const o = configs[0].options;
-        const TEXT = { size: 14, weight: 700 };
+        const TEXT = { size: 12, weight: 500 };
         for (const s of ['x', 'yLeft', 'yRight']) {
             expect(o.scales[s].ticks.font, s).toMatchObject(TEXT);
-            expect(o.scales[s].ticks.color, s).toBe('#1a1a2e');
+            expect(o.scales[s].ticks.font.family, s).toMatch(/^Roboto\b/);
         }
-        expect(o.plugins.legend.display).toBe(false);   // the chips are the legend (compact layout)
-        expect(FlightPlots.READOUT_LINE_COLOR).toBe('#0066cc');
-        expect(configs[0].data.datasets[0].borderWidth).toBeGreaterThanOrEqual(2);
+        expect(o.scales.x.ticks.color).toBe('#434b57');
+        expect(o.scales.yLeft.ticks.color).toBe('#434b57');
+        expect(o.scales.yRight.ticks.color).toBe('#5f6875');
+        expect(o.scales.yLeft.grid.color).toBe('#edf0f3');
+        expect(o.plugins.legend.display).toBe(false);   // the lane header's keys are the legend
+        expect(configs[0].data.datasets[0].borderWidth).toBe(1.75);
+        expect(configs[0].data.datasets[0].borderDash).toEqual([]);
+        // the cursor line is ink, 1.5 px
+        const cursor = configs[0].plugins.find((p) => p.id === 'fpCursor');
+        const set = {};
+        const ctx = new Proxy(set, { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
+        fp._readoutT = fp._data.times[0];
+        cursor.afterDatasetsDraw({ ctx, chartArea: { left: 0, right: 100, top: 0, bottom: 50 }, scales: { x: { getPixelForValue: () => 10 } } });
+        expect([set.strokeStyle, set.lineWidth]).toEqual(['#15181d', 1.5]);
     });
 });

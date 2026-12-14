@@ -146,6 +146,7 @@ describe('Flight Data page fixes', () => {
     });
 
     it('datasets get gap-aware points, refreshed before every Chart.js update', async () => {
+        localStorage.flytab_plot_smoothing = 'raw';   // the raw column (the 30 s average needs 8 rows here)
         await fp.open('a.csv');
         const c = StubChart.instances[0];
         const plugin = c.config.plugins.find((p) => p.id === 'fpLines');
@@ -215,7 +216,7 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
         expect(fp._charts.length).toBeGreaterThan(0);
     });
 
-    it('‹ Flights, − | + | Whole flight, + Add chart and Edit charts sit in the title bar, shown only with a plot', async () => {
+    it('‹ Flights, − | + | Whole flight, + Add chart and Edit charts sit in the title bar, shown only with a plot (+ Add chart in Edit charts mode)', async () => {
         await fp.show(); await flush();
         const head = page().querySelector('.logbook-header');
         for (const sel of ['.fp-flights', '.fp-zoom-in', '.fp-zoom-out', '.fp-whole', '.fp-add-chart', '.fp-edit-charts']) {
@@ -229,12 +230,17 @@ describe('compact landscape layout (Dana 2026-12-10)', () => {
         expect(tools.style.display).toBe('');
         expect(flights.style.display).toBe('');
         expect(page().querySelector('.fp-toolbar')).toBeNull();
+        expect(head.querySelector('.fp-add-chart').hidden).toBe(true);
+        fp._setEditing(true);
+        expect(head.querySelector('.fp-add-chart').hidden).toBe(false);
     });
 
-    it('no Chart.js legend (the chips are the legend); every chip and line is solid', async () => {
+    it('no Chart.js legend (the lane keys are the legend); every chip and line is solid', async () => {
         await fp.open('a.csv');
         expect(StubChart.instances[0].options.plugins.legend.display).toBe(false);
         fp._addReading(0, 'right', 'RPM');
+        expect(q('.fp-block')[0].querySelector('.fp-chip')).toBeNull();   // chips only in Edit charts mode
+        fp._setEditing(true);
         const right = q('.fp-block')[0].querySelector('.fp-axis-right .fp-chip');
         expect(right.textContent).toBe('RPM');
         expect(right.classList.contains('fp-chip-right')).toBe(false);

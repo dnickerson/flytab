@@ -4,9 +4,12 @@
  * learned normal over a sortable table of recorded flights. The page owns the per-recording cache
  * (FlightNormalStore/FlightNormalCache), fits the normal and recounts the marks, and hands each
  * stage's result to the list.
- * Plot view: a title bar (route, date, times, duration; − | + | Whole flight), the overview strip
- * (FlightPlotsOverview: phases, altitude, attention marks, the zoom frame) and up to 4 stacked
- * Chart.js charts that share one time axis (synced zoom / pan / readout).
+ * Plot view: a title bar (route, date, times, duration; − | + | Whole flight; Edit charts), the
+ * overview strip (FlightPlotsOverview: phases, altitude, attention marks, the zoom frame) and up to
+ * 4 stacked Chart.js lanes that share one time axis (synced zoom / pan / cursor). Each lane header
+ * holds the chart's name, its legend keys (which read the values at the cursor) and, on charts
+ * with CHTs or EGTs, Actual | vs normal. Edit charts swaps the keys for the editing controls.
+ * Attention marks are shaded across every lane.
  * Nothing loads until the page is opened; hide() stops the cache work, destroys every chart and
  * drops the data. File names and contents are untrusted: everything file-derived is set with
  * textContent.
@@ -19,13 +22,19 @@ class FlightPlots {
     static TRAFFIC_RE = FlightPlotsData.TRAFFIC_RE;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
-    /** Fixed y-axis width (px) on every chart, so stacked charts' time axes line up. */
-    static Y_AXIS_WIDTH = 56;
-    /** Chart.js can't read CSS variables: --text-primary and --accent as hex (CLAUDE.md Chart.js table). */
-    static TEXT_COLOR = '#1a1a2e';
-    static READOUT_LINE_COLOR = '#0066cc';
-    /** Axis and legend text: the 14 px label size of the type scale, bold for sunlight. */
-    static AXIS_FONT = { size: 14, weight: 700 };
+    /** Fixed y-axis width (px) on both sides of every lane, so the stacked time axes line up. */
+    static Y_AXIS_WIDTH = 58;
+    /** Chart.js can't read CSS variables: the .fp-page custom properties as hex (the style test checks). */
+    static COLORS = { ink: '#15181d', ink2: '#434b57', muted: '#5f6875', grid: '#edf0f3', amber: '#f2a600' };
+    /** Axis ticks: 12/500 (spec "The look"). */
+    static TICK_FONT = { family: 'Roboto, sans-serif', size: 12, weight: 500 };
+    static LINE_WIDTH = 1.75;
+    /** Attention shading: amber at 13 % opacity. */
+    static SHADE_ALPHA = 0.13;
+    /** Actual lines are a trailing average over this window unless smoothing is 'raw'. */
+    static SMOOTH_MS = 30000;
+    /** A vs normal axis with no residual at all (or a flat one) spans ±this many °F around 0. */
+    static FLAT_NORMAL_SPAN = 10;
     /** Visible pages that hide the Leaflet controls while open (each restores them itself on close). */
     static CONTROL_HIDING_PAGES = '.logbook-page.visible, .config-editor-page.visible, .data-status-page.visible, .checklist-page.visible';
     static FETCH_TIMEOUT_MS = 15000;
@@ -39,7 +48,14 @@ class FlightPlots {
         this._range = null;
         this._charts = [];
         this._blocks = [];
-        this._readoutT = null;
+        this._keyEls = [];                             // per lane: [{ name, side, val, unit, key }] legend key elements
+        this._readoutT = null;                         // the cursor's time; null before the first tap
+        this._marks = [];                              // attention marks of the open flight (shading)
+        this._resid = null;                            // { model, data, cols }: vs normal series of the open flight
+        this._smooth = null;                           // { data, half, cols }: 30 s averages of the open flight
+        this._chartsModel = null;                      // the model the lanes were drawn with
+        this._editing = false;                         // Edit charts mode
+        this._smoothing = FlightPlotsData.loadSmoothing();
         this._name = null;
         this._listed = new Map();                      // name -> size_bytes from the last listing
         this._listing = null;                          // listed entries (eligible names only)
@@ -76,7 +92,7 @@ class FlightPlots {
         this._closePicker();
         this._destroyCharts();
         this._dropOverview();
-        this._data = null;
+        this._dropFlightData();
         this._chartsEl.textContent = '';
         this._showView('list');
         return this._loadList();
@@ -90,7 +106,7 @@ class FlightPlots {
         this._closePicker();
         this._destroyCharts();
         this._dropOverview();
-        this._data = null;
+        this._dropFlightData();
         this._name = null;
         if (typeof name !== 'string' || !FlightPlots.NAME_RE.test(name)) {
             this._showMessage('Couldn\'t open ' + String(name));
@@ -125,6 +141,7 @@ class FlightPlots {
         this._data = data;
         this._name = name;
         this._layout = FlightPlotsData.loadLayout();
+        this._smoothing = FlightPlotsData.loadSmoothing();
         const t = data.times;
         this._bounds = { min: t[0], max: t[t.length - 1] };
         this._range = { min: this._bounds.min, max: this._bounds.max };
@@ -132,7 +149,6 @@ class FlightPlots {
         this._showView('plot');
         this._setTitle(name, this._bounds);
         this._setNote(data.dropped);
-        this._readoutEl.textContent = this._idleReadout();
         this._buildOverview(data);
         this._renderAll();
         // Marks come after the first draw (ruling 1): the strip shows phases and altitude at once.
@@ -153,7 +169,7 @@ class FlightPlots {
         this._closePicker();
         this._destroyCharts();
         this._dropOverview();
-        this._data = null;
+        this._dropFlightData();
         this._bounds = null;
         this._range = null;
         this._readoutT = null;
@@ -207,7 +223,8 @@ class FlightPlots {
         const el = this._el = this._el_('div', 'logbook-page fp-page');
         const header = this._el_('div', 'logbook-header');
         // Plot view title bar (mockup flight.png): ‹ Flights, the route, its date, times and
-        // duration as spaced groups, − | + | Whole flight, + Add chart, Edit charts, ✕.
+        // duration as spaced groups, − | + | Whole flight, Edit charts, ✕. In Edit charts mode
+        // Raw | 30 s average and + Add chart appear, and Edit charts reads Done.
         this._flightsBtn = this._button('fp-flights', '\u2039 Flights', () => this._backToList());
         const titleWrap = this._el_('div', 'fp-titlebar-title');
         this._titleEl = this._el_('span', 'logbook-title fp-title', 'Flight data');
@@ -220,9 +237,15 @@ class FlightPlots {
         zoomOut.setAttribute('aria-label', 'Zoom out');
         zoomIn.setAttribute('aria-label', 'Zoom in');
         seg.append(zoomOut, zoomIn, this._button('fp-whole', 'Whole flight', () => this._reset()));
+        this._smoothEl = this._el_('div', 'fp-smooth');
+        this._smoothEl.setAttribute('aria-label', 'Lines');
+        this._smoothRawBtn = this._button('fp-smooth-raw', 'Raw', () => this._setSmoothing('raw'));
+        this._smoothAvgBtn = this._button('fp-smooth-avg', '30 s average', () => this._setSmoothing('smooth'));
+        this._smoothEl.append(this._smoothRawBtn, this._smoothAvgBtn);
         this._addChartBtn = this._button('fp-add-chart', '+ Add chart', () => this._addChart());
-        this._editBtn = this._button('fp-edit-charts', 'Edit charts', () => this._toggleEditCharts());
-        this._toolsEl.append(seg, this._addChartBtn, this._editBtn);
+        this._editBtn = this._button('fp-edit-charts', 'Edit charts', () => this._setEditing(!this._editing));
+        this._editBtn.setAttribute('aria-pressed', 'false');
+        this._toolsEl.append(seg, this._smoothEl, this._addChartBtn, this._editBtn);
         const actions = this._el_('div', 'logbook-header-actions');
         // wireIsolatedTap cancels the browser's click after the touch: the page is gone by then, and the
         // click would land on the page underneath (the logbook's own ✕ sits at the same spot and closes on click).
@@ -245,9 +268,8 @@ class FlightPlots {
         this._plotEl = this._el_('div', 'fp-plot');
         this._noteEl = this._el_('div', 'fp-note');            // rows left out, under the title bar
         this._overviewEl = this._el_('div', 'fp-over-slot');   // FlightPlotsOverview goes here
-        this._readoutEl = this._el_('div', 'fp-readout');      // Task 10 replaces it with the legend keys
-        this._chartsEl = this._el_('div', 'fp-charts');
-        this._plotEl.append(this._noteEl, this._overviewEl, this._readoutEl, this._chartsEl);
+        this._chartsEl = this._el_('div', 'fp-charts');        // the lanes; their keys are the readout
+        this._plotEl.append(this._noteEl, this._overviewEl, this._chartsEl);
         this._setNote(0);
         this._wireGestures(this._chartsEl);
 
@@ -266,7 +288,7 @@ class FlightPlots {
         if (view !== 'plot') {
             this._titleEl.textContent = 'Flight data';
             this._metaEl.textContent = '';
-            this._el.classList.remove('fp-editing');
+            this._setEditing(false);
         }
     }
 
@@ -305,10 +327,29 @@ class FlightPlots {
         this._noteEl.style.display = text ? '' : 'none';
     }
 
-    // TODO(Task 10): Edit charts switches every chart header into edit mode (✕ per reading, + per
-    // axis, remove chart, + Add chart; Done leaves it). For now it only toggles the class.
-    _toggleEditCharts() {
-        this._el.classList.toggle('fp-editing');
+    /**
+     * Edit charts mode: every lane header shows the editing controls (✕ per reading, + per axis,
+     * remove chart) instead of its keys, and the title bar shows Raw | 30 s average and + Add chart.
+     * The button reads Done and stays pressed (aria-pressed) until the mode is left.
+     */
+    _setEditing(on) {
+        this._editing = !!on;
+        this._el.classList.toggle('fp-editing', this._editing);
+        this._editBtn.textContent = this._editing ? 'Done' : 'Edit charts';
+        this._editBtn.setAttribute('aria-pressed', String(this._editing));
+        if (!this._editing) this._closePicker();
+        if (this._data) for (let i = 0; i < this._blocks.length; i++) this._fillHead(i);
+        this._syncControls();
+        this._updateKeys();
+    }
+
+    _setSmoothing(v) {
+        if (v !== 'smooth' && v !== 'raw') return;
+        FlightPlotsData.saveSmoothing(v);
+        if (v === this._smoothing) { this._syncControls(); return; }
+        this._smoothing = v;
+        if (this._data) this._renderAll();
+        else this._syncControls();
     }
 
     _showMessage(text, withBack = true) {
@@ -322,7 +363,7 @@ class FlightPlots {
         this._closePicker();
         this._destroyCharts();
         this._dropOverview();
-        this._data = null;
+        this._dropFlightData();
         this._chartsEl.textContent = '';
         this._showView('list');
         return this._loadList();
@@ -565,6 +606,8 @@ class FlightPlots {
                 }
             }
         }
+        // The model came after the first draw: CHT/EGT lanes switch to their default (vs normal).
+        if (this._model !== this._chartsModel) this._renderAll();
         let marks;
         try {
             const rec = this._records.find((r) => r && r.name === name);
@@ -576,8 +619,10 @@ class FlightPlots {
             return;                                              // the strip keeps phases and altitude
         }
         if (!live()) return;
+        this._marks = marks;
         this._overview.setData(this._stripData(data, marks));
         this._overview.setRange(this._range);
+        for (const c of this._charts) if (c) c.update('none');   // the lanes shade the marks
     }
 
     // ========== Charts ==========
@@ -586,27 +631,106 @@ class FlightPlots {
         return FlightPlotsData.forFile(this._layout, this._data.plottable);
     }
 
+    /** Forget the open flight's data and everything derived from it. */
+    _dropFlightData() {
+        this._data = null;
+        this._marks = [];
+        this._resid = null;
+        this._smooth = null;
+        this._chartsModel = null;
+    }
+
     _destroyCharts() {
         for (const c of this._charts) { try { c.destroy(); } catch { /* already gone */ } }
         this._charts = [];
         this._blocks = [];
+        this._keyEls = [];
     }
 
-    /** Destroy and rebuild every chart block (chart count changed or file opened). */
+    /** True when the shown chart holds a CHT or EGT (a reading the normal predicts). */
+    static _holdsOutput(shown) {
+        return [...shown.left, ...shown.right].some((n) => FlightNormal.OUTPUTS.includes(n));
+    }
+
+    /**
+     * Chart i's mode: the stored mode; otherwise 'normal' when a model exists and the chart holds a
+     * CHT or EGT; otherwise 'actual'. Always 'actual' with no model, no CHT/EGT, or no vs normal series.
+     */
+    _chartMode(i) {
+        const c = this._layout[i];
+        if (!c || !this._data || !this._model) return 'actual';
+        if (!FlightPlots._holdsOutput(this._displayLayout()[i])) return 'actual';
+        if (!this._residuals()) return 'actual';
+        return c.mode || 'normal';
+    }
+
+    /**
+     * The open flight's vs normal series: per CHT/EGT, residual60 at every row (the raw reading
+     * minus what the normal expects, both averaged over the trailing 60 s); NaN where the row
+     * doesn't qualify (taxi, run-up, below 70 kt or 1800 RPM, a short window, a missing input).
+     * Cached per model and file; null with no model or if it can't be worked out.
+     */
+    _residuals() {
+        const model = this._model, data = this._data;
+        if (!model || !data) return null;
+        const r = this._resid;
+        if (r && r.model === model && r.data === data) return r.cols;
+        let cols = null;
+        try {
+            const rows = FlightNormal.rows(data);
+            const wm = FlightNormal.windowMeans(rows, 60000);
+            cols = Object.create(null);
+            FlightNormal.OUTPUTS.forEach((name, out) => {
+                const a = new Float64Array(rows.n);
+                for (let i = 0; i < rows.n; i++) a[i] = FlightNormal.residual60(model, wm, i, out);
+                cols[name] = a;
+            });
+        } catch {
+            cols = null;
+        }
+        this._resid = { model, data, cols };
+        return cols;
+    }
+
+    /** The series a lane draws for one reading: vs normal, the raw column, or its 30 s average. */
+    _lineCol(name, normal) {
+        if (normal) {
+            const r = this._residuals();
+            if (r && r[name]) return r[name];
+        }
+        const col = this._data.columns[name];
+        if (this._smoothing === 'raw') return col;
+        if (!this._smooth || this._smooth.data !== this._data) {
+            const times = this._data.times;
+            this._smooth = { data: this._data, cols: new Map(),
+                half: FlightPlotsData.halfWindowCount(FlightPlotsData.rowStepMs(times), FlightPlots.SMOOTH_MS) };
+        }
+        let out = this._smooth.cols.get(name);
+        if (!out) {
+            out = FlightPlotsData.trailingMean(this._data.times, col, FlightPlots.SMOOTH_MS, this._smooth.half);
+            this._smooth.cols.set(name, out);
+        }
+        return out;
+    }
+
+    /** Destroy and rebuild every lane (chart count, model or smoothing changed, or file opened). */
     _renderAll() {
         this._destroyCharts();
         this._chartsEl.textContent = '';
+        this._chartsModel = this._model;
         const n = this._layout.length;
         for (let i = 0; i < n; i++) {
             const block = this._buildBlock(i);
             this._blocks.push(block);
             this._chartsEl.appendChild(block);
         }
+        for (let i = 0; i < n; i++) this._fillHead(i);
         for (let i = 0; i < n; i++) this._makeChart(i);
         this._syncControls();
+        this._updateKeys();
     }
 
-    /** Rebuild one chart block in place after its readings changed. */
+    /** Rebuild one lane in place after its readings or mode changed. */
     _renderChart(i) {
         const old = this._charts[i];
         if (old) { try { old.destroy(); } catch { /* ignore */ } }
@@ -614,40 +738,29 @@ class FlightPlots {
         this._chartsEl.replaceChild(block, this._blocks[i]);
         this._blocks[i] = block;
         this._charts[i] = null;
+        this._fillHead(i);
         this._makeChart(i);
         this._syncControls();
         this._refreshPicker();
-        this._refreshReadout();
+        this._updateKeys();
     }
 
     _syncControls() {
-        this._addChartBtn.hidden = this._layout.length >= FlightPlotsData.MAX_CHARTS;
-        for (const b of this._blocks) b.querySelector('.fp-remove-chart').hidden = this._layout.length <= 1;
+        this._addChartBtn.hidden = !this._editing || this._layout.length >= FlightPlotsData.MAX_CHARTS;
+        this._smoothEl.hidden = !this._editing;
+        this._smoothRawBtn.classList.toggle('fp-on', this._smoothing === 'raw');
+        this._smoothAvgBtn.classList.toggle('fp-on', this._smoothing !== 'raw');
+        this._smoothRawBtn.setAttribute('aria-pressed', String(this._smoothing === 'raw'));
+        this._smoothAvgBtn.setAttribute('aria-pressed', String(this._smoothing !== 'raw'));
+        for (const b of this._blocks) {
+            const rm = b.querySelector('.fp-remove-chart');
+            if (rm) rm.hidden = this._layout.length <= 1;
+        }
     }
 
-    _buildBlock(i) {
-        const shown = this._displayLayout()[i];
+    _buildBlock() {
         const block = this._el_('div', 'fp-block');
-        const head = this._el_('div', 'fp-block-head');
-        for (const side of ['left', 'right']) {
-            const axis = this._el_('div', 'fp-axis fp-axis-' + side);
-            axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
-            const yAxis = side === 'left' ? 'yLeft' : 'yRight';
-            let other = 0;   // non-cylinder readings before this one on the axis (FlightPlotsData.color)
-            for (const name of shown[side]) {
-                const colour = FlightPlotsData.color(name, yAxis, FlightPlotsData.isCylinder(name) ? 0 : other++);
-                // The chips are the chart's legend. Every line is solid (dashes looked jittery on
-                // noisy data, Dana 2026-12-13); the "Right:" group tells which axis a reading uses.
-                const chip = this._button('fp-chip', name, () => this._removeReading(i, side, name));
-                // Inline hex on purpose: the chip must match its Chart.js line, and Chart.js can't
-                // read CSS variables (CLAUDE.md Chart.js colours). The colours are fixed, not file data.
-                chip.style.borderColor = colour;
-                axis.appendChild(chip);
-            }
-            axis.appendChild(this._button('fp-add fp-add-' + side, '+', () => this._openPicker(i, side)));
-            head.appendChild(axis);
-        }
-        head.appendChild(this._button('fp-remove-chart', '✕', () => this._removeChart(i)));
+        const head = this._el_('div', 'fp-lane-head');
         const wrap = this._el_('div', 'fp-canvas-wrap');
         const canvas = this._el_('canvas', 'fp-canvas');
         wrap.appendChild(canvas);
@@ -656,18 +769,133 @@ class FlightPlots {
         return block;
     }
 
-    /** Points for one reading over the current range; fpLines refreshes them before every update. */
-    _points(name, min, max, width) {
-        return FlightPlotsData.linePoints(this._data.times, this._data.columns[name], min, max, width);
+    /** Line colour of every shown reading: { left: [..], right: [..] } (FlightPlotsData.color). */
+    static _colours(shown) {
+        const out = {};
+        for (const side of ['left', 'right']) {
+            const axis = side === 'left' ? 'yLeft' : 'yRight';
+            let other = 0;   // non-cylinder readings before this one on the axis
+            out[side] = shown[side].map((n) => FlightPlotsData.color(n, axis, FlightPlotsData.isCylinder(n) ? 0 : other++));
+        }
+        return out;
     }
 
-    _datasets(names, axisId) {
+    /**
+     * Lane i's header: its name, then its legend keys (or, in Edit charts mode, ✕ per reading,
+     * + per axis and remove chart), then Actual | vs normal on a chart holding a CHT or EGT
+     * (disabled with no model). Every name is set with textContent.
+     */
+    _fillHead(i) {
+        const head = this._blocks[i].querySelector('.fp-lane-head');
+        head.textContent = '';
+        const shown = this._displayLayout()[i];
+        const colours = FlightPlots._colours(shown);
+        const name = FlightPlotsData.chartName(shown);
+        const nameEl = this._el_('div', 'fp-lane-name');
+        const unit = / °F$/.exec(name);
+        if (unit) nameEl.append(document.createTextNode(name.slice(0, unit.index)), this._el_('span', 'fp-lane-unit', unit[0]));
+        else nameEl.textContent = name || 'No readings';
+        head.appendChild(nameEl);
+        this._keyEls[i] = [];
+        if (this._editing) {
+            for (const side of ['left', 'right']) {
+                const axis = this._el_('div', 'fp-axis fp-axis-' + side);
+                axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
+                shown[side].forEach((n, k) => {
+                    const chip = this._button('fp-chip', n, () => this._removeReading(i, side, n));
+                    chip.setAttribute('aria-label', 'Remove ' + n);
+                    // Inline hex on purpose: the chip matches its Chart.js line, and Chart.js can't
+                    // read CSS variables. The colours are fixed constants, not file data.
+                    chip.style.borderColor = colours[side][k];
+                    axis.appendChild(chip);
+                });
+                const add = this._button('fp-add fp-add-' + side, '+', () => this._openPicker(i, side));
+                add.setAttribute('aria-label', 'Add a reading on the ' + side + ' axis');
+                axis.appendChild(add);
+                head.appendChild(axis);
+            }
+        } else {
+            // "Cyl 1" only where the lane name says which temperature it is.
+            const cyl = name === 'CHT °F' || name === 'EGT °F';
+            const keys = this._el_('div', 'fp-lkeys');
+            for (const side of ['left', 'right']) {
+                shown[side].forEach((n, k) => {
+                    const key = this._el_('span', 'fp-lkey');
+                    const sw = this._el_('i', 'fp-lkey-sw');
+                    sw.style.background = colours[side][k];   // fixed constant, as on the chip
+                    const val = this._el_('b', 'fp-lkey-val');
+                    const u = this._el_('small', 'fp-lkey-unit');
+                    key.append(sw, this._el_('span', 'fp-lkey-name', cyl ? 'Cyl ' + n.slice(4) : n), val, u);
+                    keys.appendChild(key);
+                    this._keyEls[i].push({ name: n, side, val, unit: u, key });
+                });
+            }
+            head.appendChild(keys);
+        }
+        if (FlightPlots._holdsOutput(shown)) {
+            const mode = this._chartMode(i);
+            const seg = this._el_('div', 'fp-mode');
+            const mk = (m, text) => {
+                const b = this._button('fp-mode-' + m, text, () => this._setMode(i, m));
+                b.classList.toggle('fp-on', mode === m);
+                b.setAttribute('aria-pressed', String(mode === m));
+                b.disabled = !this._model;
+                return b;
+            };
+            seg.append(mk('actual', 'Actual'), mk('normal', 'vs normal'));
+            if (!this._model) seg.title = 'No normal learned yet';
+            head.appendChild(seg);
+        }
+        if (this._editing) {
+            const rm = this._button('fp-remove-chart', '✕', () => this._removeChart(i));
+            rm.setAttribute('aria-label', 'Remove chart');
+            head.appendChild(rm);
+        }
+    }
+
+    /**
+     * Keys at the cursor: the recorded value (never the averaged one) and its unit, or in vs normal
+     * the difference ("+14°", "no normal here" where the row doesn't qualify); "right" for a
+     * right-axis reading. Before the first tap, names only.
+     */
+    _updateKeys() {
+        if (!this._data) return;
+        const { times, columns } = this._data;
+        const idx = this._readoutT == null ? -1 : FlightPlotsData.indexAt(times, this._readoutT);
+        this._keyEls.forEach((keys, i) => {
+            if (!keys || !keys.length) return;
+            const resid = this._chartMode(i) === 'normal' ? this._residuals() : null;
+            for (const k of keys) {
+                let value = '', unit = '', none = false;
+                if (idx >= 0) {
+                    if (resid && resid[k.name]) {
+                        const r = resid[k.name][idx];
+                        none = !Number.isFinite(r);
+                        value = none ? 'no normal here' : FlightPlotsData.signedDeg(r);
+                    } else {
+                        ({ value, unit } = FlightPlotsData.keyValue(k.name, columns[k.name][idx]));
+                    }
+                    if (k.side === 'right') unit = unit ? unit + ', right' : 'right';
+                }
+                k.val.textContent = value;
+                k.unit.textContent = unit;
+                k.key.classList.toggle('fp-lkey-none', none);
+            }
+        });
+    }
+
+    /** Points for one series over the current range; fpLines refreshes them before every update. */
+    _points(col, min, max, width) {
+        return FlightPlotsData.linePoints(this._data.times, col, min, max, width);
+    }
+
+    _datasets(names, axisId, colours, normal) {
         const width = this._chartsEl.clientWidth || 1000;
-        let other = 0;
-        return names.map(name => {
-            const colour = FlightPlotsData.color(name, axisId, FlightPlotsData.isCylinder(name) ? 0 : other++);
+        return names.map((name, k) => {
+            const col = this._lineCol(name, normal && FlightNormal.OUTPUTS.includes(name));
             return {
-                label: name, fpName: name, data: this._points(name, this._range.min, this._range.max, width), borderColor: colour, borderWidth: 2,
+                label: name, fpName: name, fpCol: col, data: this._points(col, this._range.min, this._range.max, width),
+                borderColor: colours[k], borderWidth: FlightPlots.LINE_WIDTH,
                 pointRadius: 0, pointHoverRadius: 0, yAxisID: axisId, borderDash: []
             };
         });
@@ -677,9 +905,17 @@ class FlightPlots {
         const shown = this._displayLayout()[i];
         const canvas = this._blocks[i].querySelector('canvas');
         const self = this;
-        const readoutPlugin = {
-            id: 'fpReadout',
-            afterDraw(chart) {
+        const C = FlightPlots.COLORS, W = FlightPlots.Y_AXIS_WIDTH;
+        const normal = this._chartMode(i) === 'normal';
+        const resid = normal ? this._residuals() : null;
+        const isNormal = (n) => !!resid && FlightNormal.OUTPUTS.includes(n);
+        const zeroAxes = [];
+        if (shown.left.some(isNormal)) zeroAxes.push('yLeft');
+        if (shown.right.some(isNormal)) zeroAxes.push('yRight');
+        // The cursor: a vertical line at the tapped time on every lane.
+        const cursorPlugin = {
+            id: 'fpCursor',
+            afterDatasetsDraw(chart) {
                 const t = self._readoutT;
                 if (t == null || !chart.scales || !chart.scales.x || !chart.chartArea) return;
                 const x = chart.scales.x.getPixelForValue(t);
@@ -687,9 +923,49 @@ class FlightPlots {
                 if (!(x >= a.left && x <= a.right)) return;
                 const ctx = chart.ctx;
                 ctx.save();
-                ctx.strokeStyle = FlightPlots.READOUT_LINE_COLOR;
-                ctx.lineWidth = 2;
+                ctx.strokeStyle = C.ink;
+                ctx.lineWidth = 1.5;
                 ctx.beginPath(); ctx.moveTo(x, a.top); ctx.lineTo(x, a.bottom); ctx.stroke();
+                ctx.restore();
+            }
+        };
+        // Under the lines: each attention mark's span in amber at 13 %, and the zero line of a
+        // vs normal axis.
+        const shadePlugin = {
+            id: 'fpShade',
+            beforeDatasetsDraw(chart) {
+                const a = chart.chartArea, x = chart.scales && chart.scales.x;
+                if (!a || !x) return;
+                const ctx = chart.ctx;
+                ctx.save();
+                if (self._marks.length) {
+                    // One rectangle per mark in range, filled once as a single path: where marks
+                    // overlap the amber stays 13 % instead of stacking darker.
+                    ctx.beginPath();
+                    let any = false;
+                    for (const m of self._marks) {
+                        if (!(m.endMs >= x.min && m.startMs <= x.max)) continue;
+                        const xa = Math.max(a.left, x.getPixelForValue(m.startMs));
+                        const xb = Math.min(a.right, x.getPixelForValue(m.endMs));
+                        if (!(xb > xa)) continue;
+                        ctx.rect(xa, a.top, xb - xa, a.bottom - a.top);
+                        any = true;
+                    }
+                    if (any) {
+                        ctx.fillStyle = C.amber;
+                        ctx.globalAlpha = FlightPlots.SHADE_ALPHA;
+                        ctx.fill();
+                        ctx.globalAlpha = 1;
+                    }
+                }
+                for (const id of zeroAxes) {
+                    const s = chart.scales[id];
+                    const y = s && s.getPixelForValue(0);
+                    if (!(y >= a.top && y <= a.bottom)) continue;
+                    ctx.strokeStyle = C.ink;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(a.left, y); ctx.lineTo(a.right, y); ctx.stroke();
+                }
                 ctx.restore();
             }
         };
@@ -701,46 +977,72 @@ class FlightPlots {
                 if (!self._data) return;
                 const x = chart.options.scales.x;
                 for (const ds of chart.data.datasets) {
-                    if (typeof ds.fpName === 'string') ds.data = self._points(ds.fpName, x.min, x.max, chart.width || 1000);
+                    if (ds.fpCol) ds.data = self._points(ds.fpCol, x.min, x.max, chart.width || 1000);
                 }
             }
         };
-        const fixWidth = (scale) => { scale.width = FlightPlots.Y_AXIS_WIDTH; };
-        // Each y axis spans its readings over the whole flight. The visible points are always a
+        const fixWidth = (scale) => { scale.width = W; };
+        // Each y axis spans its series over the whole flight. The visible points are always a
         // subset, so suggestedMin/Max fix the scale through zoom and pan, while Chart.js still
         // rounds it out to tidy tick values (Dana 2026-12-13: zooming must not re-fit the y axis).
+        // Actual readings use the recorded columns (the 30 s average stays inside them); a vs
+        // normal axis uses the residual series and always includes 0.
         const yRange = (names) => {
-            const e = FlightPlotsData.extent(this._data.columns, names);
+            const cols = Object.create(null);   // keys are untrusted header text
+            for (const n of names) cols[n] = isNormal(n) ? resid[n] : this._data.columns[n];
+            let e = FlightPlotsData.extent(cols, names);
+            if (names.some(isNormal)) {
+                e = e ? { min: Math.min(0, e.min), max: Math.max(0, e.max) } : { min: 0, max: 0 };
+                if (e.min === e.max) e = { min: e.min - FlightPlots.FLAT_NORMAL_SPAN, max: e.max + FlightPlots.FLAT_NORMAL_SPAN };
+            }
             return e ? { suggestedMin: e.min, suggestedMax: e.max } : {};
         };
+        const colours = FlightPlots._colours(shown);
+        const tick = (color) => ({ font: FlightPlots.TICK_FONT, color, padding: 8 });
         this._charts[i] = new Chart(canvas, {
             type: 'line',
-            data: { datasets: [...this._datasets(shown.left, 'yLeft'), ...this._datasets(shown.right, 'yRight')] },
+            data: { datasets: [...this._datasets(shown.left, 'yLeft', colours.left, normal),
+                ...this._datasets(shown.right, 'yRight', colours.right, normal)] },
             options: {
                 animation: false, parsing: false, normalized: true, spanGaps: false,
                 events: [],   // no Chart.js hover work per touch: FlyTab's pointer handlers do all input
                 responsive: true, maintainAspectRatio: false,
                 interaction: { mode: 'nearest', intersect: false },
-                plugins: { tooltip: { enabled: false }, legend: { display: false } },   // the coloured chips above the chart are its legend
+                plugins: { tooltip: { enabled: false }, legend: { display: false } },   // the lane header's keys are the legend
+                // A hidden y axis still keeps its 58 px (Chart.js calls afterFit after fit() even when
+                // display is false), so every lane's plot area lines up without extra padding.
+                layout: { padding: { top: 4 } },
                 scales: {
                     x: { type: 'linear', min: this._range.min, max: this._range.max,
+                        border: { display: false }, grid: { color: C.grid, drawTicks: false },
                         afterBuildTicks: (scale) => {
                             scale.ticks = FlightPlotsData.timeTicks(scale.min, scale.max).map(value => ({ value }));
                         },
                         ticks: {
-                            display: i === this._layout.length - 1,   // one shared time axis: labels under the bottom chart only
-                            font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR,
-                            callback: (v, i, ticks) => FlightPlotsData.tickLabel(v,
+                            ...tick(C.ink2),
+                            display: i === this._layout.length - 1,   // one shared time axis: labels under the bottom lane only
+                            callback: (v, k, ticks) => FlightPlotsData.tickLabel(v,
                                 ticks && ticks.length > 1 ? ticks[1].value - ticks[0].value : 1000)
                         } },
                     yLeft: { position: 'left', display: shown.left.length > 0, afterFit: fixWidth, ...yRange(shown.left),
-                        ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } },
-                    yRight: { position: 'right', display: shown.right.length > 0, grid: { drawOnChartArea: false }, afterFit: fixWidth, ...yRange(shown.right),
-                        ticks: { font: FlightPlots.AXIS_FONT, color: FlightPlots.TEXT_COLOR } }
+                        border: { display: false }, grid: { color: C.grid, drawTicks: false },
+                        ticks: { ...tick(C.ink2), maxTicksLimit: 5 } },
+                    yRight: { position: 'right', display: shown.right.length > 0, afterFit: fixWidth, ...yRange(shown.right),
+                        border: { display: false },
+                        grid: { color: C.grid, drawTicks: false, drawOnChartArea: shown.left.length === 0 },
+                        ticks: { ...tick(C.muted), maxTicksLimit: 5 } }
                 }
             },
-            plugins: [linesPlugin, readoutPlugin]
+            plugins: [linesPlugin, shadePlugin, cursorPlugin]
         });
+    }
+
+    /** Switch chart i between Actual and vs normal (only with a model); saved with the layout. */
+    _setMode(i, mode) {
+        if (!this._model || !this._data || !FlightPlotsData.MODES.includes(mode) || !this._layout[i]) return;
+        this._layout[i].mode = mode;
+        this._save();
+        this._renderChart(i);
     }
 
     // ========== Layout edits ==========
@@ -768,7 +1070,6 @@ class FlightPlots {
         this._layout.push({ left: [], right: [] });
         this._save();
         this._renderAll();
-        this._refreshReadout();
     }
 
     _removeChart(i) {
@@ -777,16 +1078,6 @@ class FlightPlots {
         this._save();
         this._closePicker();
         this._renderAll();
-        this._refreshReadout();
-    }
-
-    /** Readout text before a tap (the rows-left-out note is on its own line, _noteEl). */
-    _idleReadout() {
-        return 'Tap a chart to read values';
-    }
-
-    _refreshReadout() {
-        if (this._readoutT != null) this._setReadout(this._readoutT);
     }
 
     // ========== Picker ==========
@@ -833,7 +1124,7 @@ class FlightPlots {
         this._picker = null;
     }
 
-    // ========== Shared range, readout, gestures ==========
+    // ========== Shared range, cursor, gestures ==========
 
     _setRange(r) {
         if (!this._data) return;
@@ -853,25 +1144,21 @@ class FlightPlots {
         this._setRange(FlightPlotsData.zoom(this._range, factor, centre, this._bounds));
     }
 
+    /** Whole flight: the full range, and the cursor is cleared (keys show names only). */
     _reset() {
         if (!this._data) return;
         this._readoutT = null;
-        this._readoutEl.textContent = this._idleReadout();
+        this._updateKeys();
         this._setRange(this._bounds);
     }
 
-    /** Move the readout line to the sample nearest ms on every chart and list every shown reading. */
+    /** Place the cursor on the sample nearest ms: a line on every lane, and every key reads it. */
     _setReadout(ms) {
         if (!this._data || !Number.isFinite(ms)) return;
-        const { times, columns } = this._data;
-        const idx = FlightPlotsData.indexAt(times, ms);
+        const idx = FlightPlotsData.indexAt(this._data.times, ms);
         if (idx < 0) return;
-        this._readoutT = times[idx];
-        const names = [];
-        for (const c of this._displayLayout()) for (const n of [...c.left, ...c.right]) if (!names.includes(n)) names.push(n);
-        let text = FlightPlotsData.formatZulu(times[idx]) + 'Z';
-        for (const n of names) text += '  ' + n + ' ' + FlightPlotsData.formatValue(columns[n][idx]);
-        this._readoutEl.textContent = text;
+        this._readoutT = this._data.times[idx];
+        this._updateKeys();
         for (const c of this._charts) if (c) c.update('none');
     }
 

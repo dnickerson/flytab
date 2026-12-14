@@ -302,16 +302,94 @@ class FlightPlotsData {
         ];
     }
 
-    /** Fresh, sanitised copy of a layout, or null if it is not a valid layout. */
+    /** A chart's stored mode: its CHT/EGT lines as recorded, or as the difference from normal. */
+    static MODES = ['actual', 'normal'];
+
+    /**
+     * Fresh, sanitised copy of a layout, or null if it is not a valid layout. A chart's optional
+     * mode is kept when it is 'actual' or 'normal' and dropped otherwise (the chart stays).
+     */
     static _validLayout(layout) {
         if (!Array.isArray(layout) || layout.length < 1 || layout.length > FlightPlotsData.MAX_CHARTS) return null;
         const names = a => Array.isArray(a) && a.every(n => typeof n === 'string' && n.length <= 64);
         const out = [];
         for (const c of layout) {
             if (!c || typeof c !== 'object' || !names(c.left) || !names(c.right)) return null;
-            out.push({ left: c.left.slice(), right: c.right.slice() });
+            const chart = { left: c.left.slice(), right: c.right.slice() };
+            if (FlightPlotsData.MODES.includes(c.mode)) chart.mode = c.mode;
+            out.push(chart);
         }
         return out;
+    }
+
+    /**
+     * A chart's name for its lane header, from its readings ({ left, right }), in this order:
+     * all CHT -> "CHT °F", all EGT -> "EGT °F"; holds MP or RPM -> "Power"; holds altitude_ft or
+     * speed_kts -> "Flight"; otherwise the readings joined with ", " ('' for none). Plain text:
+     * the names are untrusted and must reach the DOM through textContent.
+     */
+    static chartName(chart) {
+        const names = [...chart.left, ...chart.right];
+        if (!names.length) return '';
+        if (names.every((n) => /^CHT [1-4]$/.test(n))) return 'CHT \u00b0F';
+        if (names.every((n) => /^EGT [1-4]$/.test(n))) return 'EGT \u00b0F';
+        if (names.includes('MP') || names.includes('RPM')) return 'Power';
+        if (names.includes('altitude_ft') || names.includes('speed_kts')) return 'Flight';
+        return names.join(', ');
+    }
+
+    // ---- Lane legend: units and values ----
+
+    /**
+     * Unit and decimals for the lane keys. Temperatures carry "°" on the value itself (the lane
+     * name says °F); a reading not listed shows no unit and up to 2 decimals (formatValue).
+     */
+    static UNITS = [
+        [/^(?:CHT|EGT) [1-4]$|^(?:Oil Temp|Carb Temp|Max EGT|EGT Spread|CHT Spread)$/, '\u00b0', 0],
+        [/^MP$/, 'inHg', 1],
+        [/^RPM$/, '', 0],
+        [/^Fuel Flow$/, 'gph', 1],
+        [/^(?:Oil|Fuel) Pressure$/, 'psi', 0],
+        [/^Volts$/, 'V', 1],
+        [/^Amps$/, 'A', 1],
+        [/^altitude_ft$/, 'ft', 0],
+        [/^speed_kts$/, 'kt', 0],
+    ];
+
+    static _unitOf(name) {
+        return FlightPlotsData.UNITS.find(([re]) => re.test(name)) || null;
+    }
+
+    /** { value, unit } of one reading for its key: "1,442°" / "", "22.0" / "inHg"; "—" when blank. */
+    static keyValue(name, v) {
+        const u = FlightPlotsData._unitOf(name);
+        if (!Number.isFinite(v)) return { value: '\u2014', unit: u && u[1] !== '\u00b0' ? u[1] : '' };
+        if (!u) return { value: FlightPlotsData.formatValue(v), unit: '' };
+        const value = v.toLocaleString('en-US', { minimumFractionDigits: u[2], maximumFractionDigits: u[2] });
+        return u[1] === '\u00b0' ? { value: value + '\u00b0', unit: '' } : { value, unit: u[1] };
+    }
+
+    /** A difference from normal as a key value: "+14°", "-3°" (rounded, as the attention marks write it). */
+    static signedDeg(v) {
+        const r = Math.round(v);
+        return (r >= 0 ? '+' : '-') + Math.abs(r) + '\u00b0';
+    }
+
+    // ---- Smoothing of the Actual lines ----
+
+    static get SMOOTH_KEY() { return 'flytab_plot_smoothing'; }
+
+    /** 'smooth' (30 s trailing average, the default) or 'raw'. */
+    static loadSmoothing() {
+        try {
+            if (localStorage.getItem(FlightPlotsData.SMOOTH_KEY) === 'raw') return 'raw';
+        } catch { /* storage unavailable */ }
+        return 'smooth';
+    }
+
+    static saveSmoothing(v) {
+        if (v !== 'smooth' && v !== 'raw') return;
+        try { localStorage.setItem(FlightPlotsData.SMOOTH_KEY, v); } catch { /* full/denied */ }
     }
 
     static loadLayout() {
