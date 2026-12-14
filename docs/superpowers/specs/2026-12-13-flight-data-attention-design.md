@@ -82,7 +82,13 @@ match the cockpit instrument fonts **(Dana, 2026-12-10)**.
   - `speed_kts` (GPS ground speed): there is no airspeed column
 - Plus **300 s** trailing averages of `MP`, `Fuel Flow` and `speed_kts`, for CHT lag.
 - Plus the squares of the six 60 s inputs.
-- Model: ordinary least squares with an intercept (16 terms: the intercept, the 6 + 3 averages and the 6 squares; corrected from "17" on 2026-12-13, the list always had 16). The outputs fitted are the **raw**
+- Plus the Pi's mixture state (ruling R19, 2026-12-13): the 60 s trailing averages of LEAN (1 on a row whose
+  `Operating_Condition` is `LEAN`, 0 on `PEAK` or `RICH`) and of RICH (1 on `RICH`, 0 on `LEAN` or `PEAK`), not
+  centred or squared. A blank or any other cell is missing, like MP 0; a recording without the column has no
+  qualifying rows. The Pi sets the state from smoothed fuel flow against the best-power and best-economy flows
+  expected at that RPM × MP; on 62 flights it cut the per-row EGT residual SD from about 27 °F to about 22 °F.
+- Model: ordinary least squares with an intercept (18 terms since R19: the intercept, the 6 + 3 averages, the 6 squares
+  and the 2 mixture-state averages; 16 before R19, corrected from "17" on 2026-12-13). The outputs fitted are the **raw**
   CHT/EGT readings of each row (not averaged).
 - **Trailing averages** need at least half their window: at least 30 rows in the last 60 s and 150 in
   the last 300 s at one row per second; for 0.5 Hz recordings (before late November 2026) half the window is 15 and 75 rows: the count is half the window divided by the file's median row step (ruling R7, 2026-12-13). Otherwise the row doesn't qualify. Averages never span files.

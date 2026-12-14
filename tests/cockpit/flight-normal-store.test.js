@@ -28,13 +28,17 @@ function rng(seed) {
 }
 
 const pad = (v) => String(v).padStart(2, '0');
-/** A 1 Hz airborne recording as CSV text; seed varies every column so fits are well conditioned. */
+/**
+ * A 1 Hz airborne recording as CSV text; seed varies every column (and the Pi's LEAN / PEAK /
+ * RICH state, ruling R19) so fits are well conditioned.
+ */
 function csv(seed, { n = 400, t0 = T0, speed = 125, carb = null } = {}) {
     const r = rng(seed);
     const ph = (k) => seed * 1.7 + k;
+    const state = (i) => { const v = Math.sin(i / 43 + ph(7)); return v > 0.3 ? 'LEAN' : v < -0.4 ? 'RICH' : 'PEAK'; };
     const cols = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts', 'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4',
         'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4', 'Oil Temp', 'Oil Pressure'];
-    const lines = ['date,Zulu_Time,' + cols.join(',')];
+    const lines = ['date,Zulu_Time,' + cols.join(',') + ',Operating_Condition'];
     for (let i = 0; i < n; i++) {
         const d = new Date(t0 + i * 1000);
         const mp = 22 + 3 * Math.sin(i / 37 + ph(1)) + r(), rpm = 2300 + 120 * Math.sin(i / 53 + ph(2)) + 20 * r();
@@ -47,7 +51,7 @@ function csv(seed, { n = 400, t0 = T0, speed = 125, carb = null } = {}) {
             1300 + 20 * ff + 6 * r(), 1290 + 20 * ff + 6 * r(), 1280 + 20 * ff + 6 * r(), 1310 + 20 * ff + 6 * r(),
             190 + 3 * r(), 70 + r()];
         lines.push(`${d.toISOString().slice(0, 10)},${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())},` +
-            v.map((x) => x.toFixed(2)).join(','));
+            v.map((x) => x.toFixed(2)).join(',') + ',' + state(i));
     }
     return lines.join('\n');
 }
@@ -182,11 +186,22 @@ describe('_valid and series.limits (ruling R16)', () => {
         const [r] = await new FlightNormalCache(store, fakeFetch({ [nm(1)]: csv(1) })).sync([entry(nm(1))], {});
         return r;
     }
-    it('FEATURE_VERSION is 2, so every record cached before R16 is re-read', async () => {
-        expect(FN.FEATURE_VERSION).toBe(2);
+    it('FEATURE_VERSION is 3, so every record cached before R19 (16 terms) is re-read', async () => {
+        expect(FN.FEATURE_VERSION).toBe(3);
         const r = await one();
         expect(FlightNormalCache._valid(r)).toBe(true);
+        expect(FlightNormalCache._valid({ ...r, version: 2 })).toBe(false);
         expect(FlightNormalCache._valid({ ...r, version: 1 })).toBe(false);
+    });
+    it('sums sized for 18 terms are valid; 16-term sums are not, whatever the version says (ruling R19)', async () => {
+        const r = await one();
+        expect(r.sums.xtx.length).toBe(18 * 18);
+        expect(r.sums.xty.length).toBe(18 * 8);
+        expect(r.sums.sx.length).toBe(18);
+        expect(r.series.xbar.length).toBe(r.series.t.length * 18);
+        const old = (s) => ({ ...s, xtx: new Float64Array(256), xty: new Float64Array(128), sx: new Float64Array(16) });
+        expect(FlightNormalCache._valid({ ...r, sums: old(r.sums) })).toBe(false);
+        expect(FlightNormalCache._valid({ ...r, cruise: old(r.cruise) })).toBe(false);
     });
     it('a record carries its row step; a missing or out-of-range one is invalid', async () => {
         const r = await one();

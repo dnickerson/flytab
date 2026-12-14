@@ -71,7 +71,8 @@ class FlightNormalCache {
     static _valid(rec) {
         if (!rec || rec.version !== FlightNormal.FEATURE_VERSION) return false;
         if (rec.error) return true;
-        const LEN = { xtx: 256, xty: 128, sx: 16, sy: 8, syy: 8 };
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
+        const LEN = { xtx: NT * NT, xty: NT * NO, sx: NT, sy: NO, syy: NO };
         for (const s of [rec.sums, rec.cruise]) {
             if (!s || !Number.isFinite(s.n)) return false;
             for (const k of Object.keys(LEN)) {

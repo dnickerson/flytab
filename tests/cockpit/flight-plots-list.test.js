@@ -54,7 +54,7 @@ function sums(n, diffs = [0, 0, 0, 0, 0, 0, 0, 0]) {
     for (let o = 0; o < 8; o++) s.sy[o] = diffs[o] * n;
     return s;
 }
-const ZERO_MODEL = { id: 'm1', B: new Float64Array(16 * 8) };
+const ZERO_MODEL = { id: 'm1', B: new Float64Array(FN.N_TERMS * FN.N_OUT) };
 function rec(name, { first = T0, durMs = 28 * 60000, airborne = true, cruiseN = 300, stepMs = 1000, diffs, marks = { modelId: 'm1', count: 0 }, size = 1000, error = null } = {}) {
     return { name, size, modified: 1, firstMs: first, lastMs: first + durMs, maxSpeed: airborne ? 140 : 0, airborne, rowStepMs: stepMs,
         sums: sums(airborne ? 500 : 0, diffs), cruise: sums(airborne ? cruiseN : 0, diffs), series: { t: new Float64Array(0) },
@@ -372,7 +372,8 @@ describe('FlightPlotsList trend', () => {
         };
         const columns = Object.create(null);
         for (const [k, f] of Object.entries(val)) columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
-        const s = FN.summarize({ times, columns });
+        const text = { Operating_Condition: Array.from({ length: n }, () => 'LEAN') };   // ruling R19
+        const s = FN.summarize({ times, columns, text });
         expect(s.rowStepMs).toBe(2000);
         expect(s.cruise.n).toBe(35);
         const r = { ...rec('20261207_KLKR-KLKR.csv'), ...s, size: 1000, modified: 1, error: null };
@@ -554,14 +555,15 @@ describe('FlightPlotsList trend', () => {
 // ---------------------------------------------------------------- page pipeline
 
 const pad = (v) => String(v).padStart(2, '0');
-/** A simple 1 Hz airborne CSV: n rows from t0. */
+/** A simple 1 Hz airborne CSV: n rows from t0, with the Pi's LEAN / PEAK / RICH state (ruling R19). */
 function csv(t0, n = 400, speed = 120) {
-    const lines = ['date,Zulu_Time,MP,RPM,Fuel Flow,altitude_ft,Carb Temp,speed_kts,CHT 1,CHT 2,CHT 3,CHT 4,EGT 1,EGT 2,EGT 3,EGT 4,Oil Temp,Oil Pressure'];
+    const lines = ['date,Zulu_Time,MP,RPM,Fuel Flow,altitude_ft,Carb Temp,speed_kts,CHT 1,CHT 2,CHT 3,CHT 4,EGT 1,EGT 2,EGT 3,EGT 4,Oil Temp,Oil Pressure,Operating_Condition'];
     for (let i = 0; i < n; i++) {
         const d = new Date(t0 + i * 1000);
         lines.push(`${d.toISOString().slice(0, 10)},${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())},`
             + `${22 + (i % 7) / 10},${2300 + (i % 11)},${8 + (i % 5) / 10},${5000 + i},${50 + (i % 3)},${speed + (i % 9)},`
-            + `${360 + (i % 4)},${350 + (i % 6)},${355 + (i % 5)},${352 + (i % 3)},1400,1410,1420,1430,190,70`);
+            + `${360 + (i % 4)},${350 + (i % 6)},${355 + (i % 5)},${352 + (i % 3)},1400,1410,1420,1430,190,70,`
+            + ['LEAN', 'PEAK', 'RICH'][Math.floor(i / 13) % 3]);
     }
     return lines.join('\n');
 }

@@ -9,7 +9,7 @@ const load = (file, name) => new Function(readFileSync(file, 'utf8') + `\nreturn
 const F = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 'FlightPlotsData');
 const N = load('web/cockpit/flight-normal.js', 'FlightNormal');
 
-const NT = 16, NO = 8;
+const NT = 18, NO = 8;   // 18 terms since ruling R19
 const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
 
 /** Seeded PRNG (mulberry32), so every run sees the same numbers. */
@@ -26,12 +26,13 @@ function rng(seed) {
 
 /**
  * Realistic physical ranges of the inputs behind terms 1-9 (MP, RPM, FF, altitude, carb, speed,
- * then the 300 s MP, FF, speed), centred and scaled as FlightNormal.rows does; 10-15 are squares.
+ * then the 300 s MP, FF, speed), centred and scaled as FlightNormal.rows does; 10-15 are squares;
+ * 16-17 are the LEAN and RICH fractions of the window (each in [0, 1], their sum at most 1).
  */
 const TERM_INPUTS = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts', 'MP', 'Fuel Flow', 'speed_kts'];
 const RANGES = [[18, 28], [2000, 2700], [6, 12], [1000, 12000], [20, 90], [90, 160], [18, 28], [6, 12], [90, 160]];
 
-/** A known coefficient matrix B (16 x 8, row-major): intercepts 300-1000, no coefficient near 0. */
+/** A known coefficient matrix B (18 x 8, row-major): intercepts 300-1000, no coefficient near 0. */
 function knownB(seed = 7) {
     const r = rng(seed);
     const B = new Float64Array(NT * NO);
@@ -56,6 +57,9 @@ function synth(n, B, { seed = 1, noise = 0, t0 = T0 } = {}) {
             X[b + 1 + k] = (lo + (hi - lo) * r() - N.REF[name]) / N.SCALE[name];
         }
         for (let k = 1; k <= 6; k++) X[b + 9 + k] = X[b + k] * X[b + k];
+        const lean = r();
+        X[b + 16] = lean;
+        X[b + 17] = (1 - lean) * r();
         for (let o = 0; o < NO; o++) {
             let y = 0;
             for (let j = 0; j < NT; j++) y += X[b + j] * B[j * NO + o];
@@ -69,9 +73,15 @@ function synth(n, B, { seed = 1, noise = 0, t0 = T0 } = {}) {
 
 const relClose = (a, b, tol) => Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b), 1e-300);
 
-/** 1 Hz recording in parseCsv shape; per-column functions of the second override the defaults. */
+/**
+ * 1 Hz recording in parseCsv shape; per-column functions of the second override the defaults.
+ * 'Operating_Condition' (a text cell) goes to data.text; the default cycles through LEAN, PEAK
+ * and RICH on its own period, so terms 16-17 vary independently of the other inputs.
+ */
+const STATE = (i) => { const v = Math.sin(i / 43); return v > 0.3 ? 'LEAN' : v < -0.4 ? 'RICH' : 'PEAK'; };
 function make(n, over = {}, omit = []) {
     const def = {
+        'Operating_Condition': STATE,
         'MP': (i) => 23 + 2 * Math.sin(i / 37), 'RPM': (i) => 2350 + 80 * Math.sin(i / 53),
         'Fuel Flow': (i) => 9 + Math.sin(i / 29), 'altitude_ft': (i) => 6000 + 1500 * Math.sin(i / 211),
         'Carb Temp': (i) => 60 + 10 * Math.sin(i / 97), 'speed_kts': (i) => 125 + 15 * Math.sin(i / 71),
@@ -83,10 +93,13 @@ function make(n, over = {}, omit = []) {
     };
     const times = Array.from({ length: n }, (_, i) => T0 + i * 1000);
     const columns = Object.create(null);
+    const text = {};
     for (const [k, f] of Object.entries({ ...def, ...over })) {
-        if (!omit.includes(k)) columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
+        if (omit.includes(k)) continue;
+        if (k === 'Operating_Condition') text.Operating_Condition = Array.from({ length: n }, (_, i) => f(i));
+        else columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
     }
-    return { times, columns };
+    return { times, columns, text };
 }
 
 describe('hashId', () => {
@@ -108,8 +121,8 @@ describe('sums and fit', () => {
         expect(model.n).toBe(2000);
         expect(model.id).toBe(N.hashId('x'));
         expect(model.B).toBeInstanceOf(Float64Array);
-        expect(model.B.length).toBe(128);
-        for (let i = 0; i < 128; i++) expect(relClose(model.B[i], B[i], 1e-8), `B[${i}] ${model.B[i]} vs ${B[i]}`).toBe(true);
+        expect(model.B.length).toBe(NT * NO);
+        for (let i = 0; i < NT * NO; i++) expect(relClose(model.B[i], B[i], 1e-8), `B[${i}] ${model.B[i]} vs ${B[i]}`).toBe(true);
         for (let i = 0; i < rows.n; i++) for (let o = 0; o < NO; o++) {
             const p = N.predict(model, rows.X.subarray(i * NT, i * NT + NT), o);
             expect(Math.abs(p - rows.Y[i * NO + o])).toBeLessThan(1e-7);
@@ -141,8 +154,8 @@ describe('sums and fit', () => {
         expect(relClose(s.xtx[1 * NT + 2], x12, 1e-12)).toBe(true);
         expect(s.xtx[2 * NT + 1]).toBe(s.xtx[1 * NT + 2]);
         expect(relClose(s.xty[1 * NO + 3], x1y3, 1e-12)).toBe(true);
-        expect(s.xtx.length).toBe(256); expect(s.xty.length).toBe(128);
-        expect(s.sx.length).toBe(16); expect(s.sy.length).toBe(8); expect(s.syy.length).toBe(8);
+        expect(s.xtx.length).toBe(324); expect(s.xty.length).toBe(144);
+        expect(s.sx.length).toBe(18); expect(s.sy.length).toBe(8); expect(s.syy.length).toBe(8);
     });
 
     it('additivity: fit([sA, sB]) deep-equals fit([addSums(sA, sB)]); per-file sums equal the joined rows', () => {
@@ -199,13 +212,13 @@ describe('sums and fit', () => {
         expect([...N.meanDiff(model, N.emptySums())].every(Number.isNaN)).toBe(true);
     });
 
-    it('residual SD matches the per-row residual SD (divisor n - 16)', () => {
+    it('residual SD matches the per-row residual SD (divisor n - 18)', () => {
         const rows = synth(2500, B, { seed: 31, noise: 10 });
         const model = N.fit([N.sumsOf(rows, rows.q)]);
         for (let o = 0; o < NO; o++) {
             let ss = 0;
             for (let i = 0; i < rows.n; i++) ss += (rows.Y[i * NO + o] - N.predict(model, rows.X.subarray(i * NT, i * NT + NT), o)) ** 2;
-            expect(relClose(model.sd[o], Math.sqrt(ss / (rows.n - 16)), 1e-6), `out ${o}`).toBe(true);
+            expect(relClose(model.sd[o], Math.sqrt(ss / (rows.n - 18)), 1e-6), `out ${o}`).toBe(true);
             expect(model.sd[o]).toBeGreaterThan(8);
             expect(model.sd[o]).toBeLessThan(12);
         }
@@ -232,12 +245,56 @@ describe('sums and fit', () => {
         }
     });
 
-    it('fewer than 160 rows returns null; 160 fits', () => {
+    it('fewer than 10 x N_TERMS = 180 rows returns null; 180 fits', () => {
         const few = synth(100, B);
         expect(N.fit([N.sumsOf(few, few.q)])).toBeNull();
-        const r159 = synth(159, B), r160 = synth(160, B);
-        expect(N.fit([N.sumsOf(r159, r159.q)])).toBeNull();
-        expect(N.fit([N.sumsOf(r160, r160.q)])).not.toBeNull();
+        const r179 = synth(179, B), r180 = synth(180, B);
+        expect(N.fit([N.sumsOf(r179, r179.q)])).toBeNull();
+        expect(N.fit([N.sumsOf(r180, r180.q)])).not.toBeNull();
+    });
+
+    it('EGT that depends on the Pi\'s LEAN / RICH state is fitted with a small sd only with terms 16-17 (ruling R19)', () => {
+        // 5-minute blocks of one state; EGT 1-4 read 45 deg F hotter lean and 70 cooler rich than
+        // at peak, on the 60 s state means (so the 18-term model holds exactly)
+        const cond = (i) => ['LEAN', 'PEAK', 'RICH', 'LEAN', 'RICH', 'PEAK'][Math.floor(i / 300) % 6];
+        const base = make(3600, { 'Operating_Condition': cond });
+        const half = F.halfWindowCount(1000, 60000);
+        const ind = (want) => Float64Array.from(base.text.Operating_Condition, (v) => (v === want ? 1 : 0));
+        const lean60 = F.trailingMean(base.times, ind('LEAN'), 60000, half);
+        const rich60 = F.trailingMean(base.times, ind('RICH'), 60000, half);
+        for (let c = 1; c <= 4; c++) {
+            const col = base.columns[`EGT ${c}`];
+            for (let i = 0; i < col.length; i++) col[i] = 1380 + 10 * c + 45 * lean60[i] - 70 * rich60[i];
+        }
+        const rows = N.rows(base);
+        const model = N.fit([N.sumsOf(rows, rows.q)]);
+        expect(model).not.toBeNull();
+        for (let o = 4; o < 8; o++) {
+            expect(model.sd[o], `EGT ${o - 3} sd`).toBeLessThan(1e-3);
+            expect(model.B[16 * NO + o]).toBeCloseTo(45, 6);
+            expect(model.B[17 * NO + o]).toBeCloseTo(-70, 6);
+        }
+        // the same rows with terms 16-17 replaced by numbers unrelated to the state: the other
+        // 16 terms cannot explain it, so the sd is large
+        const r = rng(99);
+        const blind = { ...rows, X: Float64Array.from(rows.X) };
+        for (let i = 0; i < rows.n; i++) { blind.X[i * NT + 16] = r(); blind.X[i * NT + 17] = r(); }
+        const without = N.fit([N.sumsOf(blind, blind.q)]);
+        expect(without).not.toBeNull();
+        for (let o = 4; o < 8; o++) expect(without.sd[o], `EGT ${o - 3} sd without the state`).toBeGreaterThan(10);
+    });
+
+    it('a state that never changes across the fit rows (never RICH, say) is a constant term: no model (R6 guard)', () => {
+        const lean = (i) => (Math.sin(i / 43) > 0 ? 'LEAN' : 'PEAK');
+        const rows = N.rows(make(900, { 'Operating_Condition': lean }));
+        expect(rows.q.reduce((a, v) => a + v, 0)).toBeGreaterThan(500);
+        expect(N.fit([N.sumsOf(rows, rows.q)])).toBeNull();
+        // never PEAK: LEAN + RICH = 1 on every row, the intercept again
+        const noPeak = N.rows(make(900, { 'Operating_Condition': (i) => (Math.sin(i / 43) > 0 ? 'LEAN' : 'RICH') }));
+        expect(N.fit([N.sumsOf(noPeak, noPeak.q)])).toBeNull();
+        // all three states: fits
+        const ok = N.rows(make(900));
+        expect(N.fit([N.sumsOf(ok, ok.q)])).not.toBeNull();
     });
 
     it('a non-finite value in any summed array returns null', () => {
@@ -504,7 +561,7 @@ describe('spread60', () => {
     };
 
     it('equals the SD (n - 1) of ybar - xbar.B over every row of every series, computed by hand', () => {
-        const B = new Float64Array(128);
+        const B = new Float64Array(NT * NO);
         B[0] = 10;          // out 0: intercept 10, slope 2 on term 1
         B[NO] = 2;
         B[3] = -1;          // out 3: intercept -1, no slope
@@ -524,7 +581,7 @@ describe('spread60', () => {
     });
 
     it('skips rows with a NaN value and gives NaN for an output with fewer than 2 rows', () => {
-        const B = new Float64Array(128);
+        const B = new Float64Array(NT * NO);
         const s1 = series([1, 2, 3], [5, NaN, 9]);
         expect(N.spread60({ B }, [s1])[0]).toBeCloseTo(Math.sqrt(8), 12);
         const one = series([1, 2], [5, NaN]);

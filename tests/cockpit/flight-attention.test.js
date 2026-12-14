@@ -14,13 +14,15 @@ const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
 const LIMITS = { egtCaution: 1500, egtDanger: 1650, chtCaution: 380, chtDanger: 435, oilTempCaution: 220,
     oilTempDanger: 245, oilPressLow: 25, oilPressCautionLow: 55, oilPressCautionHigh: 95, oilPressDanger: 100 };
 
+const NT = 18;   // terms per series row since ruling R19
+
 /** Model whose prediction is 0 for every output (B = 0), so residual = ybar. */
 function zeroModel(sd60 = 5) {
-    return { B: new Float64Array(128), sd: new Float64Array(8).fill(5), n: 1000, id: 1, sd60: new Float64Array(8).fill(sd60) };
+    return { B: new Float64Array(NT * 8), sd: new Float64Array(8).fill(5), n: 1000, id: 1, sd60: new Float64Array(8).fill(sd60) };
 }
 /** n 1 s rows; fn(i, ybar, row) may edit ybar (8), oilT, oilP; limits copies them after. */
 function series(n, fn) {
-    const s = { t: new Float64Array(n), xbar: new Float32Array(n * 16), ybar: new Float32Array(n * 8),
+    const s = { t: new Float64Array(n), xbar: new Float32Array(n * NT), ybar: new Float32Array(n * 8),
         oilT: new Float32Array(n).fill(200), oilP: new Float32Array(n).fill(70) };
     for (let i = 0; i < n; i++) { s.t[i] = T0 + i * 1000; if (fn) fn(i, s.ybar.subarray(i * 8, i * 8 + 8), s); }
     // limit marks read series.limits (ruling R16); here it mirrors the same readings
@@ -172,7 +174,9 @@ describe('limit marks cover every airborne row at power (ruling R16)', () => {
         for (const [k, f] of Object.entries({ ...def, ...over })) {
             if (!omit.includes(k)) columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
         }
-        return { times, columns };
+        // the Pi's mixture state (ruling R19): without it no row qualifies for the reduced series
+        const text = { Operating_Condition: Array.from({ length: n }, (_, i) => ['LEAN', 'PEAK', 'RICH'][Math.floor(i / 97) % 3]) };
+        return { times, columns, text };
     }
     const texts = (data) => A.marks(null, FlightNormal.summarize(data).series, LIMITS)
         .filter((m) => m.kind === 'limit').map((m) => m.text);

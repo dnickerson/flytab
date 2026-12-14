@@ -357,5 +357,19 @@ describe('parseCsv text columns', () => {
         const r = FlightPlotsData.parseCsv(csv(H, '3:23:05 PM,2026-11-14,770,1000', '3:23:06 PM,2026-11-14,780,1000'));
         expect(r.text.ml_phase).toEqual(['', '']);
         expect(r.text.event).toEqual(['', '']);
+        expect(r.text.Operating_Condition).toEqual(['', '']);
+    });
+
+    it('text.Operating_Condition holds the Pi\'s mixture state by row, trimmed, other text kept (ruling R19)', () => {
+        const r = FlightPlotsData.parseCsv(csv('Zulu_Time,date,RPM,Operating_Condition,ml_phase',
+            '3:23:05 PM,2026-11-14,2400,LEAN,cruise',
+            '3:23:06 PM,2026-11-14,2400, RICH ,cruise',
+            '3:23:06 PM,2026-11-14,2400,PEAK,cruise',
+            '3:23:07 PM,2026-11-14,2400,PEAK,cruise',
+            '3:23:08 PM,2026-11-14,0,,cruise',
+            '3:23:09 PM,2026-11-14,2400,lean?,cruise'));
+        expect(r.text.Operating_Condition).toEqual(['LEAN', 'RICH', 'PEAK', '', 'lean?']);
+        expect(r.text.Operating_Condition.length).toBe(r.times.length);
+        expect('Operating_Condition' in r.columns).toBe(false);
     });
 });

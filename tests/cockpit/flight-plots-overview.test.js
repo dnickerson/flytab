@@ -461,8 +461,9 @@ describe('title bar', () => {
         const spy = vi.spyOn(FlightAttention, 'marks').mockReturnValue([]);
         const sumSpy = vi.spyOn(FlightNormal, 'summarize');
         const z = (n) => new Float64Array(n);
-        const sums = () => ({ n: 1, xtx: z(256), xty: z(128), sx: z(16), sy: z(8), syy: z(8) });
-        const series = { t: new Float64Array([1]), xbar: new Float32Array(16), ybar: new Float32Array(8), oilT: new Float32Array(1), oilP: new Float32Array(1),
+        const NT = FlightNormal.N_TERMS;
+        const sums = () => ({ n: 1, xtx: z(NT * NT), xty: z(NT * 8), sx: z(NT), sy: z(8), syy: z(8) });
+        const series = { t: new Float64Array([1]), xbar: new Float32Array(NT), ybar: new Float32Array(8), oilT: new Float32Array(1), oilP: new Float32Array(1),
             limits: { t: new Float64Array([1]), cht: new Float32Array(4), egt: new Float32Array(4), oilT: new Float32Array(1), oilP: new Float32Array(1) } };
         const model = { id: 'm1', B: [] };
         await fp.show(); await flush();

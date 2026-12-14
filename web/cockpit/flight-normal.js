@@ -7,10 +7,16 @@
 class FlightNormal {
     static INPUTS = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts'];
     static OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'];
-    static N_TERMS = 16;
+    /** Terms 0-15 from the six inputs, 16-17 the Pi's LEAN and RICH mixture state (ruling R19). */
+    static N_TERMS = 18;
     static N_OUT = 8;
-    /** 2: series.limits added (ruling R16); a bump deletes every cached record, so each is re-read once. */
-    static FEATURE_VERSION = 2;
+    /**
+     * 2: series.limits added (ruling R16); 3: terms 16-17, the Pi's mixture state (R19).
+     * A bump deletes every cached record, so each is re-read once.
+     */
+    static FEATURE_VERSION = 3;
+    /** The Pi's Operating_Condition values; any other cell (blank or other text) is missing. */
+    static MIXTURE_STATES = Object.freeze(['LEAN', 'PEAK', 'RICH']);
     /**
      * Each input is centred on a fixed cruise reference and scaled, after averaging:
      * (mean - REF) / SCALE. A fixed offset and scale never change a prediction, only the
@@ -77,10 +83,14 @@ class FlightNormal {
     }
 
     /**
-     * Feature rows for one flight. X (n x 16) and Y (n x 8) are row-major. Terms: 0 = 1;
+     * Feature rows for one flight. X (n x 18) and Y (n x 8) are row-major. Terms: 0 = 1;
      * 1-6 = 60 s means of MP, RPM, fuel flow, altitude, carb temp, speed; 7-9 = 300 s means of
      * MP, fuel flow, speed; 10-15 = squares of terms 1-6; each mean centred and scaled by
-     * REF / SCALE. Y is raw (deg F). q[i] = 1 for a
+     * REF / SCALE. 16-17 = 60 s means of the Pi's mixture state (ruling R19), read from
+     * data.text.Operating_Condition: 16 is LEAN (1 on LEAN, 0 on PEAK or RICH), 17 is RICH
+     * (1 on RICH, 0 on LEAN or PEAK); a blank or any other cell is missing, like MP 0, and a
+     * recording without the column has no qualifying rows. Not centred or squared (fractions
+     * in [0, 1]). Y is raw (deg F). q[i] = 1 for a
      * qualifying row (speed > 70, RPM > 1800, all features finite, all outputs finite and
      * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. spd is the glitch-masked
      * speed and rpm the raw RPM, per row (for the limits series). A missing column is NaN,
@@ -107,6 +117,12 @@ class FlightNormal {
         const m300 = (c) => FPD.trailingMean(times, c, 300000, FPD.halfWindowCount(step, 300000));
         const MP60 = m60(mp), RPM60 = m60(rpm), FF60 = m60(ff), ALT60 = m60(alt), CARB60 = m60(carb), SPD60 = m60(spd);
         const MP300 = m300(mp), FF300 = m300(ff), SPD300 = m300(spd);
+        // the Pi's mixture state (ruling R19): 1 / 0 indicators, NaN when blank or unknown
+        const cond = (data.text && data.text.Operating_Condition) || [];
+        const STATES = FlightNormal.MIXTURE_STATES;
+        const state = (want) => Float64Array.from({ length: n },
+            (_, i) => (cond[i] === want ? 1 : STATES.includes(cond[i]) ? 0 : NaN));
+        const LEAN60 = m60(state('LEAN')), RICH60 = m60(state('RICH'));
 
         const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
         const X = new Float64Array(n * NT);
@@ -131,6 +147,8 @@ class FlightNormal {
             X[b + 8] = cs(FF300[i], 'Fuel Flow');
             X[b + 9] = cs(SPD300[i], 'speed_kts');
             for (let k = 1; k <= 6; k++) X[b + 9 + k] = X[b + k] * X[b + k];
+            X[b + 16] = LEAN60[i];
+            X[b + 17] = RICH60[i];
             for (let k = 0; k < NO; k++) Y[i * NO + k] = outs[k][i];
             if (spd[i] > maxSpeed) maxSpeed = spd[i];
         }
@@ -173,7 +191,7 @@ class FlightNormal {
     }
 
     /**
-     * Normal-equation sums, all zero. xtx is 16 x 16 and xty 16 x 8, row-major
+     * Normal-equation sums, all zero. xtx is N_TERMS x N_TERMS and xty N_TERMS x 8, row-major
      * (xty[term * 8 + out]); sx, sy and syy are the column sums of X, Y and Y squared.
      */
     static emptySums() {
@@ -218,23 +236,25 @@ class FlightNormal {
     }
 
     /**
-     * Least-squares fit from summed normal equations: { B (16 x 8, row-major), sd (per-row
-     * residual SD, divisor n - 16), n, id: hashId(idSource) }. Solved in centred form on terms
-     * 1-15 (Cholesky), intercept from the means. null when n < 160 or the system is singular
-     * (a constant feature, or a Cholesky pivot <= 1e-10 x that diagonal entry of C).
+     * Least-squares fit from summed normal equations: { B (N_TERMS x 8, row-major), sd (per-row
+     * residual SD, divisor n - N_TERMS), n, id: hashId(idSource) }. Solved in centred form on
+     * terms 1 to N_TERMS - 1 (Cholesky), intercept from the means. null when n < 10 x N_TERMS
+     * (180) or the system is singular (a constant feature, or a Cholesky pivot <= 1e-10 x that
+     * diagonal entry of C). A mixture state never seen in the fit rows (ruling R19: never RICH,
+     * say, or never PEAK, when LEAN + RICH = 1 on every row) is such a singular system.
      */
     static fit(sumsList, idSource = '') {
         const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
         if (!sumsList || !sumsList.length) return null;
         const s = sumsList.reduce((acc, x) => FlightNormal.addSums(acc, x), FlightNormal.emptySums());
         const n = s.n;
-        if (!(n >= 160)) return null;
+        if (!(n >= 10 * NT)) return null;
         // a non-finite sum (a corrupt cached record) would give a NaN model
         for (const arr of [s.xtx, s.xty, s.sx, s.sy, s.syy]) {
             for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) return null;
         }
 
-        const P = NT - 1;                         // terms 1..15
+        const P = NT - 1;                         // terms 1..NT-1
         const mx = new Float64Array(NT), my = new Float64Array(NO);
         for (let j = 0; j < NT; j++) mx[j] = s.sx[j] / n;
         for (let o = 0; o < NO; o++) my[o] = s.sy[o] / n;
@@ -293,7 +313,7 @@ class FlightNormal {
         return { B, sd, n, id: FlightNormal.hashId(idSource) };
     }
 
-    /** x . B for one output (x has the 16 terms, x[0] = 1). */
+    /** x . B for one output (x has the N_TERMS terms, x[0] = 1). */
     static predict(model, x, out) {
         const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
         let v = 0;

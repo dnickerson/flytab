@@ -4,7 +4,7 @@
 An independent numpy reference for FlightNormal (web/cockpit/flight-normal.js) and
 FlightPlotsData.parseCsv / trailingMean (web/cockpit/flight-plots-data.js), written
 from the definitions in the plan (docs/superpowers/plans/2026-12-13-flight-data-attention.md,
-Tasks 2-4), not by translating the JS.
+Tasks 2-4, and Task 12 / ruling R19 for the mixture-state terms), not by translating the JS.
 
     python3 -I tools/freeze_flight_normal_parity_fixture.py <recordings dir>
 
@@ -19,7 +19,7 @@ each excerpt with its own parser, fits one model with np.linalg.lstsq on the sta
 qualifying rows of all four, and writes fixtures/expected.json:
 
     { tool_sha256, files: { <name>: { n_rows, n, n_cruise, fitted: [[t_ms, out, value], ...] } },
-      model: { B: [128], sd: [8], n } }
+      model: { B: [144], sd: [8], n } }
 
 n_rows is the parsed row count, n the qualifying rows, n_cruise the cruise rows; fitted holds
 the first 50 qualifying rows x 8 outputs (value = x . B). B is row-major B[term*8 + out].
@@ -48,11 +48,16 @@ Definitions implemented (plan Task 2/3, after rulings R4-R9):
   minCount. "60" = (60000 ms, half(60000)), "300" = (300000 ms, half(300000)), of the input,
   centred and scaled after averaging: m = MP-24, r = (RPM-2400)/100, f = FF-8,
   a = (ALT-6000)/1000, c = (CARB-50)/10, s = (SPD-140)/10.
-- 16 terms: 1, m60, r60, f60, a60, c60, s60, m300, f300, s300, then squares of terms 1-6.
-- qualifying: speed_kts > 70 (NaN in GPS-glitch rows), raw RPM > 1800, all 16 terms finite,
+- mixture state (R19): the Operating_Condition cell, trimmed. lean = 1 on 'LEAN', 0 on 'PEAK' or
+  'RICH'; rich = 1 on 'RICH', 0 on 'LEAN' or 'PEAK'; any other cell (blank, other text, or no
+  column at all) is NaN in both, like MP 0. ln60 / rc60 are their 60 s trailing means, NOT
+  centred, scaled or squared.
+- 18 terms: 1, m60, r60, f60, a60, c60, s60, m300, f300, s300, then squares of terms 1-6,
+  then ln60, rc60.
+- qualifying: speed_kts > 70 (NaN in GPS-glitch rows), raw RPM > 1800, all 18 terms finite,
   all 8 outputs finite and non-zero. cruise: qualifying, speed > 100, 2200 <= raw RPM <= 2500, and
   max - min of the glitch-filtered altitude (finite cells) over (t - 120 s, t] < 300 ft.
-- fit: least squares of Y (8 outputs, raw degF) on the 16 terms; sd = sqrt(RSS / (n - 16)).
+- fit: least squares of Y (8 outputs, raw degF) on the 18 terms; sd = sqrt(RSS / (n - 18)).
 """
 import hashlib
 import json
@@ -71,8 +76,8 @@ INPUTS = ['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts']
 OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']
 KEEP = ['Zulu_Time', 'date', 'MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts',
         'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4',
-        'Oil Temp', 'Oil Pressure', 'event', 'ml_phase']
-N_TERMS = 16
+        'Oil Temp', 'Oil Pressure', 'event', 'ml_phase', 'Operating_Condition']
+N_TERMS = 18
 N_OUT = 8
 N_FITTED_ROWS = 50
 
@@ -179,6 +184,13 @@ def parse_csv(text):
             cols[name] = np.array([to_num(f[k]) for f in kept], dtype=np.float64)
         else:
             cols[name] = np.full(n, np.nan)
+    # mixture state (R19): one indicator per state the model uses; PEAK is the 0/0 baseline
+    states = [f[idx['Operating_Condition']].strip() for f in kept] if 'Operating_Condition' in idx else [''] * n
+    def indicator(want):
+        return np.array([1.0 if s == want else 0.0 if s in ('LEAN', 'PEAK', 'RICH') else math.nan
+                         for s in states], dtype=np.float64)
+    cols['state_lean'] = indicator('LEAN')
+    cols['state_rich'] = indicator('RICH')
     return np.array(times, dtype=np.int64), cols, kept, header
 
 
@@ -272,6 +284,8 @@ def rows(t, cols):
         X[:, 7 + k] = feat(name, 300000)
     for k in range(6):
         X[:, 10 + k] = X[:, 1 + k] ** 2
+    X[:, 16] = trailing_mean(t, cols['state_lean'], 60000, half[60000])
+    X[:, 17] = trailing_mean(t, cols['state_rich'], 60000, half[60000])
     Y = np.column_stack([cols[o] for o in OUTPUTS])
     rpm = cols['RPM']
     q = (spd > 70) & (rpm > 1800) & np.all(np.isfinite(X), axis=1) \

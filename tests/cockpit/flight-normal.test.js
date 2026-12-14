@@ -11,10 +11,16 @@ const N = load('web/cockpit/flight-normal.js', 'FlightNormal');
 const T0 = Date.UTC(2026, 11, 7, 15, 0, 0);
 const secs = (n) => Array.from({ length: n }, (_, i) => T0 + i * 1000);
 const arr = (n, f) => Float64Array.from({ length: n }, (_, i) => f(i));
+const NT = 18;   // terms per row since ruling R19 (16 + the Pi's LEAN and RICH state)
 
-/** 1 Hz synthetic recording; per-column functions of the second override the cruise defaults. */
+/**
+ * 1 Hz synthetic recording; per-column functions of the second override the cruise defaults.
+ * 'Operating_Condition' (the Pi's mixture state, a text cell) goes to data.text as parseCsv
+ * puts it; omitting it leaves data.text out.
+ */
 function make(n, over = {}, omit = []) {
     const def = {
+        'Operating_Condition': () => 'LEAN',
         'MP': () => 23, 'RPM': () => 2400, 'Fuel Flow': () => 9, 'altitude_ft': () => 6000,
         'Carb Temp': () => 60, 'speed_kts': () => 120,
         'CHT 1': () => 350, 'CHT 2': () => 340, 'CHT 3': () => 330, 'CHT 4': () => 345,
@@ -22,8 +28,13 @@ function make(n, over = {}, omit = []) {
         'Oil Temp': () => 190, 'Oil Pressure': () => 70,
     };
     const columns = Object.create(null);
-    for (const [k, f] of Object.entries({ ...def, ...over })) if (!omit.includes(k)) columns[k] = arr(n, f);
-    return { times: secs(n), columns };
+    let text;
+    for (const [k, f] of Object.entries({ ...def, ...over })) {
+        if (omit.includes(k)) continue;
+        if (k === 'Operating_Condition') text = { Operating_Condition: Array.from({ length: n }, (_, i) => f(i)) };
+        else columns[k] = arr(n, f);
+    }
+    return text ? { times: secs(n), columns, text } : { times: secs(n), columns };
 }
 
 describe('trailingMean', () => {
@@ -108,7 +119,7 @@ describe('gpsGlitchMask (ruling R8)', () => {
         const r = N.rows(data);
         for (let i = 350; i < 358; i++) expect(r.q[i], `row ${i}`).toBe(0);
         // the 60 s means after the dropout see only real readings
-        const b = 365 * 16;
+        const b = 365 * NT;
         expect(r.q[365]).toBe(1);
         expect(r.X[b + 4]).toBe((8000 - 6000) / 1000);   // altitude
         expect(r.X[b + 6]).toBe((120 - 140) / 10);       // speed
@@ -183,7 +194,7 @@ describe('zero MP and fuel flow are missing (ruling R9)', () => {
         const r = N.rows(make(400, {
             'MP': (i) => (i === 390 || i === 395 ? 0 : 23), 'Fuel Flow': (i) => (i === 391 ? 0 : 9),
         }));
-        const b = 399 * 16;
+        const b = 399 * NT;
         expect(r.q[399]).toBe(1);
         expect(r.X[b + 1]).toBe(23 - 24);
         expect(r.X[b + 3]).toBe(9 - 8);
@@ -198,7 +209,7 @@ describe('zero MP and fuel flow are missing (ruling R9)', () => {
         const r = N.rows(data);
         // the spike stays in MP: the 60 s MP mean at row 346 includes five 26s
         const want = (55 * 23 + 5 * 26) / 60 - 24;
-        expect(r.X[346 * 16 + 1]).toBeCloseTo(want, 12);
+        expect(r.X[346 * NT + 1]).toBeCloseTo(want, 12);
     });
 });
 
@@ -206,7 +217,8 @@ describe('rows', () => {
     it('exposes the pinned constants', () => {
         expect(N.INPUTS).toEqual(['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts']);
         expect(N.OUTPUTS).toEqual(['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']);
-        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([16, 8, 2]);   // 2 since ruling R16 (series.limits)
+        // 18 terms and version 3 since ruling R19 (the Pi's mixture state); 2 was R16 (series.limits)
+        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([18, 8, 3]);
     });
     it('qualifying needs speed > 70 and RPM > 1800, after a 300 s warm-up', () => {
         const n = 400;
@@ -256,7 +268,7 @@ describe('rows', () => {
         const MP60 = m60('MP'), RPM60 = m60('RPM'), FF60 = m60('Fuel Flow'), ALT60 = m60('altitude_ft');
         const CARB60 = m60('Carb Temp'), SPD60 = m60('speed_kts');
         const MP300 = m300('MP'), FF300 = m300('Fuel Flow'), SPD300 = m300('speed_kts');
-        const i = 399, b = i * 16;
+        const i = 399, b = i * NT;
         expect(r.q[i]).toBe(1);
         expect(r.X[b]).toBe(1);
         expect(r.X[b + 1]).toBe(MP60[i] - 24);
@@ -279,21 +291,22 @@ describe('rows', () => {
     });
     it('a reading at the reference gives 0 for its term and its square', () => {
         const r = N.rows(make(400, { 'MP': () => 24, 'RPM': () => 2400, 'speed_kts': () => 140 }));
-        const b = 399 * 16;
+        const b = 399 * NT;
         expect([r.X[b + 1], r.X[b + 2], r.X[b + 6], r.X[b + 7], r.X[b + 9], r.X[b + 10], r.X[b + 11], r.X[b + 15]])
             .toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
         expect(r.X[b + 3]).toBeCloseTo(1, 12);    // fuel flow 9 - 8
         expect(r.X[b + 5]).toBeCloseTo(1, 12);    // carb (60 - 50) / 10
     });
-    it('X has 16 columns per row and none is identically 0 over qualifying rows', () => {
+    it('X has 18 columns per row and none is identically 0 over qualifying rows', () => {
         const n = 400;
-        // every input off its reference, so a zero column would be a wiring bug
-        const r = N.rows(make(n, { 'RPM': () => 2350, 'altitude_ft': () => 5500 }));
-        expect(r.X.length).toBe(n * 16);
+        // every input off its reference and every mixture state present, so a zero column would be a wiring bug
+        const r = N.rows(make(n, { 'RPM': () => 2350, 'altitude_ft': () => 5500,
+            'Operating_Condition': (i) => ['LEAN', 'PEAK', 'RICH'][i % 3] }));
+        expect(r.X.length).toBe(n * NT);
         expect(r.q[399]).toBe(1);
-        for (let k = 0; k < 16; k++) {
+        for (let k = 0; k < NT; k++) {
             let nonzero = false;
-            for (let i = 0; i < n; i++) if (r.q[i] && r.X[i * 16 + k] !== 0) nonzero = true;
+            for (let i = 0; i < n; i++) if (r.q[i] && r.X[i * NT + k] !== 0) nonzero = true;
             expect(nonzero, `column ${k}`).toBe(true);
         }
     });
@@ -301,5 +314,91 @@ describe('rows', () => {
         const r = N.rows(make(400, {}, ['Carb Temp']));
         expect(r.q.every((v) => v === 0)).toBe(true);
         expect(r.cruise.every((v) => v === 0)).toBe(true);
+    });
+});
+
+describe('the Pi\'s mixture state (ruling R19)', () => {
+    const STATES = ['LEAN', 'PEAK', 'RICH'];
+    /** 1 for want, 0 for the other two states, NaN for anything else (blank or other text). */
+    const ind = (list, want) => Float64Array.from(list, (v) => (v === want ? 1 : STATES.includes(v) ? 0 : NaN));
+
+    it('term 16 is the 60 s mean of LEAN and term 17 of RICH, not centred or squared', () => {
+        const cond = (i) => STATES[Math.floor(i / 7) % 3];
+        const data = make(400, { 'Operating_Condition': cond });
+        const r = N.rows(data);
+        const lean = F.trailingMean(data.times, ind(data.text.Operating_Condition, 'LEAN'), 60000, 30);
+        const rich = F.trailingMean(data.times, ind(data.text.Operating_Condition, 'RICH'), 60000, 30);
+        for (const i of [330, 351, 399]) {
+            expect(r.q[i], `row ${i}`).toBe(1);
+            expect(r.X[i * NT + 16]).toBe(lean[i]);
+            expect(r.X[i * NT + 17]).toBe(rich[i]);
+            expect(r.X[i * NT + 16]).toBeGreaterThan(0);
+            expect(r.X[i * NT + 16]).toBeLessThan(1);
+            expect(r.X[i * NT + 17]).toBeGreaterThan(0);
+            expect(r.X[i * NT + 17]).toBeLessThan(1);
+        }
+        // by hand: the window of row 399 is rows 340..399
+        let nl = 0, nr = 0;
+        for (let i = 340; i <= 399; i++) { nl += cond(i) === 'LEAN'; nr += cond(i) === 'RICH'; }
+        expect(r.X[399 * NT + 16]).toBeCloseTo(nl / 60, 12);
+        expect(r.X[399 * NT + 17]).toBeCloseTo(nr / 60, 12);
+        // terms 10-15 are still the squares of terms 1-6 only
+        for (let k = 1; k <= 6; k++) expect(r.X[399 * NT + 9 + k]).toBe(r.X[399 * NT + k] ** 2);
+    });
+
+    it('all PEAK gives 0 and 0; all RICH gives 0 and 1', () => {
+        const peak = N.rows(make(400, { 'Operating_Condition': () => 'PEAK' }));
+        expect(peak.q[399]).toBe(1);
+        expect([peak.X[399 * NT + 16], peak.X[399 * NT + 17]]).toEqual([0, 0]);
+        const rich = N.rows(make(400, { 'Operating_Condition': () => 'RICH' }));
+        expect(rich.q[399]).toBe(1);
+        expect([rich.X[399 * NT + 16], rich.X[399 * NT + 17]]).toEqual([0, 1]);
+    });
+
+    it('a blank state is missing, like MP 0: left out of the means, and rows without half a window of states do not qualify', () => {
+        // one blank row: skipped in the 60 s means, as a single MP 0 is
+        const one = N.rows(make(400, { 'Operating_Condition': (i) => (i === 395 ? '' : i % 2 ? 'RICH' : 'LEAN') }));
+        expect(one.q[399]).toBe(1);
+        let nr = 0;
+        for (let i = 340; i <= 399; i++) if (i !== 395 && i % 2) nr++;
+        expect(one.X[399 * NT + 17]).toBeCloseTo(nr / 59, 12);
+        // blank from row 340 on: from row 370 the window (t - 60 s, t] holds 29 states or fewer
+        const gap = N.rows(make(400, { 'Operating_Condition': (i) => (i >= 340 ? '' : 'LEAN') }));
+        expect(gap.q[369]).toBe(1);                  // rows 310..339 = 30 states
+        for (let i = 370; i < 400; i++) expect(gap.q[i], `row ${i}`).toBe(0);
+        expect(Number.isNaN(gap.X[399 * NT + 16])).toBe(true);
+        expect(Number.isNaN(gap.X[399 * NT + 17])).toBe(true);
+    });
+
+    it('any other text is missing too (the match is exact: LEAN, PEAK, RICH)', () => {
+        for (const v of ['lean', 'Rich', 'UNKNOWN', '---', 'LEAN?']) {
+            const r = N.rows(make(400, { 'Operating_Condition': () => v }));
+            expect(r.q.every((x) => x === 0), v).toBe(true);
+        }
+    });
+
+    it('a recording without the column has no qualifying rows and does not throw', () => {
+        const none = N.rows(make(400, {}, ['Operating_Condition']));      // no data.text at all
+        expect(none.q.every((v) => v === 0)).toBe(true);
+        expect(none.cruise.every((v) => v === 0)).toBe(true);
+        // parseCsv of a file without the column: every cell ''
+        const empty = make(400, { 'Operating_Condition': () => '' });
+        expect(N.rows(empty).q.every((v) => v === 0)).toBe(true);
+        // the same through parseCsv: a recording with and without the column
+        const lines = (withCond) => {
+            const head = ['date', 'Zulu_Time', 'MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts',
+                'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'];
+            if (withCond) head.push('Operating_Condition');
+            const out = [head.join(',')];
+            for (let i = 0; i < 400; i++) {
+                const d = new Date(T0 + i * 1000).toISOString();
+                const v = ['23', '2400', '9', '6000', '60', '120', '350', '340', '330', '345', '1400', '1390', '1380', '1410'];
+                if (withCond) v.push('PEAK');
+                out.push(`${d.slice(0, 10)},${d.slice(11, 19)},${v.join(',')}`);
+            }
+            return out.join('\n');
+        };
+        expect(N.rows(F.parseCsv(lines(true))).q[399]).toBe(1);
+        expect(N.rows(F.parseCsv(lines(false))).q.every((v) => v === 0)).toBe(true);
     });
 });

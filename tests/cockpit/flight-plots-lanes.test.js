@@ -39,7 +39,8 @@ const EVIL = '<img src=x onerror=1>';
  */
 function flightCsv(opts = {}) {
     const cols = ['Zulu_Time', 'date', 'MP', 'RPM', 'Fuel Flow', ...(opts.noCarb ? [] : ['Carb Temp']), 'altitude_ft', 'speed_kts',
-        'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4', ...(opts.extra ? [opts.extra[0]] : [])];
+        'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4', 'Operating_Condition',
+        ...(opts.extra ? [opts.extra[0]] : [])];
     const lines = [cols.join(',')];
     for (let i = 0; i < 600; i++) {
         const taxi = i < 180;
@@ -48,7 +49,7 @@ function flightCsv(opts = {}) {
             MP: taxi ? 12 : 22, RPM: taxi ? 1000 : 2400, 'Fuel Flow': taxi ? 3 : 8, 'Carb Temp': 50,
             altitude_ft: taxi ? 1000 : 5000, speed_kts: taxi ? 10 : 140,
             'CHT 1': 350 + (i % 7), 'CHT 2': 360, 'CHT 3': 380, 'CHT 4': 370,
-            'EGT 1': 1400, 'EGT 2': 1410, 'EGT 3': 1420, 'EGT 4': 1430,
+            'EGT 1': 1400, 'EGT 2': 1410, 'EGT 3': 1420, 'EGT 4': 1430, Operating_Condition: 'LEAN',
         };
         if (opts.extra) v[opts.extra[0]] = opts.extra[1](i);
         lines.push(cols.map((c) => v[c]).join(','));

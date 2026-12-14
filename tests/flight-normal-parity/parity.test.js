@@ -27,7 +27,7 @@ const F = globalThis.FlightPlotsData = load('web/cockpit/flight-plots-data.js', 
 const N = load('web/cockpit/flight-normal.js', 'FlightNormal');
 
 const NAMES = ['20260322_KCQW-KLKR', '20261022_KLKR-KORL', '20261007_KLKR-KLKR', '20261203_KLKR-KLKR_2'];
-const NT = 16, NO = 8;
+const NT = 18, NO = 8;   // 18 terms since ruling R19 (the Pi's mixture state)
 const REL = 1e-6;
 const HAVE_FIXTURES = existsSync(join(FIXTURES, 'expected.json'));
 
@@ -56,6 +56,13 @@ if (!HAVE_FIXTURES) {
         });
         it('covers the four excerpts and only those', () => {
             expect(Object.keys(EXPECTED.files).sort()).toEqual([...NAMES].sort());
+        });
+        it('the model has 18 terms, and every excerpt carries the Pi\'s mixture state (ruling R19)', () => {
+            expect(N.N_TERMS).toBe(NT);
+            for (const name of NAMES) {
+                const cond = new Set(perFile[name].data.text.Operating_Condition);
+                expect(cond.has('LEAN') && cond.has('RICH'), `${name} states ${[...cond]}`).toBe(true);
+            }
         });
     });
 

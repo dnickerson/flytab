@@ -64,7 +64,7 @@ class FlightAttention {
      * every airborne row at power (ruling R16). limits are the EngineLimits values.
      */
     static marks(model, series, limits) {
-        const NT = 16, NO = 8;
+        const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
         const t = series.t, n = t.length;
         const out = [];
         if (model && model.B) {

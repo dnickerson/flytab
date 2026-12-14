@@ -36,7 +36,9 @@ class FlightPlotsData {
      * { times, columns, plottable } from flight CSV text. First row per
      * date + Zulu_Time wins; a step of more than 12 h between kept rows is a wrong
      * date across 00:00Z and is corrected by 24 h (as Logbook.mlFromCsv does).
-     * text holds the ml_phase and event cells of the kept rows ('' when blank or the column is absent).
+     * text holds the ml_phase, event and Operating_Condition cells of the kept rows, trimmed
+     * ('' when blank or the column is absent); Operating_Condition is the Pi's LEAN / PEAK / RICH
+     * mixture state, read by FlightNormal (ruling R19).
      * columns holds every header column except NON_PLOTTABLE; plottable is those
      * with at least one finite non-zero value, in header order.
      * Throws 'too many rows' past MAX_ROWS kept rows, 'no data' if none has a time.
@@ -59,7 +61,8 @@ class FlightPlotsData {
         const times = [];
         const cells = numeric.map(() => []);
         const iPhase = header.indexOf('ml_phase'), iEvent = header.indexOf('event');
-        const textCols = { ml_phase: [], event: [] };   // aligned with times
+        const iCond = header.indexOf('Operating_Condition');
+        const textCols = { ml_phase: [], event: [], Operating_Condition: [] };   // aligned with times
         const seen = new Set();
         let prevMs = null, dropped = 0;
         if (iTime >= 0 && iDate >= 0) {
@@ -81,6 +84,7 @@ class FlightPlotsData {
                 times.push(ms);
                 textCols.ml_phase.push(iPhase >= 0 ? f[iPhase].trim() : '');
                 textCols.event.push(iEvent >= 0 ? f[iEvent].trim() : '');
+                textCols.Operating_Condition.push(iCond >= 0 ? f[iCond].trim() : '');
                 for (let k = 0; k < numeric.length; k++) {
                     const cell = f[numeric[k]];
                     const v = cell.trim() !== '' ? Number(cell) : NaN;
