@@ -326,6 +326,48 @@ function flightCsv(extraHeader = '', extra = () => '') {
     return lines.join('\n') + '\n';
 }
 
+describe('altitude silhouette across empty pixel columns (R20)', () => {
+    /** A strip 1140 px wide (1000 px of track) over rows at the given second offsets: 200 s → 5 px per second. */
+    const draw = (secs, alt = (i) => 3000 + i) => {
+        document.body.textContent = '';
+        const parent = document.createElement('div');
+        document.body.appendChild(parent);
+        const ov = new FlightPlotsOverview(parent, {});
+        const c = parent.querySelector('canvas');
+        Object.defineProperty(c, 'clientWidth', { configurable: true, value: 1140 });
+        Object.defineProperty(c, 'clientHeight', { configurable: true, value: 78 });
+        const times = secs.map((s) => T0 + s * 1000);
+        ctx.calls.length = 0;
+        ov.setData({ times, alt: Float64Array.from(secs, (_, i) => alt(i)), phases: [], marks: [], events: [] });
+        const segs = ctx.calls.filter((k) => k[0] === 'closePath').length;   // one closed fill per segment
+        ov.destroy();
+        return segs;
+    };
+    const steps = (from, to, step) => { const out = []; for (let s = from; s <= to; s += step) out.push(s); return out; };
+
+    it('rows 1 s apart over 5 px per second leave empty columns: still one unbroken silhouette', () => {
+        expect(draw(steps(0, 200, 1))).toBe(1);
+    });
+    it('a step of 5 s is bridged; a step over 5 s breaks it', () => {
+        expect(draw([...steps(0, 100, 1), ...steps(105, 200, 1)])).toBe(1);
+        expect(draw([...steps(0, 100, 1), ...steps(106, 200, 1)])).toBe(2);
+        expect(draw([...steps(0, 50, 1), ...steps(60, 120, 2), ...steps(130, 200, 1)])).toBe(3);
+    });
+    it('blank altitude rows count as missing: the neighbouring rows with altitude decide', () => {
+        const secs = steps(0, 200, 1);
+        expect(draw(secs, (i) => (i > 100 && i < 104 ? NaN : 3000))).toBe(1);   // 4 s between rows with altitude
+        expect(draw(secs, (i) => (i > 100 && i < 110 ? NaN : 3000))).toBe(2);   // 10 s
+    });
+    it('FlightPlotsOverview.silhouetteRuns: column runs joined across empty columns when the time between is <= gapMs', () => {
+        const N = NaN;
+        const cols = [1, N, N, 2, N, 3];
+        const tFirst = [0, N, N, 4000, N, 15000], tLast = [500, N, N, 5000, N, 15000];
+        expect(FlightPlotsOverview.silhouetteRuns(cols, tFirst, tLast, 5000)).toEqual([[0, 3], [5]]);
+        expect(FlightPlotsOverview.silhouetteRuns(cols, tFirst, tLast, 10000)).toEqual([[0, 3, 5]]);
+        expect(FlightPlotsOverview.silhouetteRuns([N, N], [N, N], [N, N], 5000)).toEqual([]);
+    });
+});
+
 describe('title bar', () => {
     let files, list, fp;
     const flush = () => new Promise((r) => setTimeout(r, 0));

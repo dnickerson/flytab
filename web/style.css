@@ -13494,6 +13494,8 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fp-marks.fp-has-marks { font-size: 16px; font-weight: 700; color: var(--fp-ink); }
 .fp-marks.fp-stale { opacity: 0.5; }
 .fp-empty { padding: 40px 20px; text-align: center; font-size: 16px; font-weight: 500; color: var(--fp-ink-2); }
+.fp-nodata { padding: 12px 20px; font-size: 14px; font-weight: 500; color: var(--fp-muted); }
+.fp-nodata[hidden] { display: none; }
 
 /* Maintenance log (FlightMaintenanceEditor) over the list */
 .fp-maint-view { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--fp-bg); }
@@ -13533,11 +13535,13 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fp-lkeys { flex: 1; min-width: 0; display: flex; align-items: center; gap: 20px; overflow: hidden; }
 .fp-lkey { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-size: 14px; font-weight: 500; color: var(--fp-ink-2); }
 .fp-lkey-sw { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
-.fp-lkey-val { min-width: 44px; font-weight: 600; color: var(--fp-ink); }
-.fp-lkey-val:empty { min-width: 0; }
+/* One text run per key: "Name value unit" and ", right" (R20); the spaces are in the text. */
+.fp-lkey-text { white-space: nowrap; }
+.fp-lkey-val { font-weight: 600; color: var(--fp-ink); font-variant-numeric: tabular-nums; }
 .fp-lkey-none .fp-lkey-val { font-weight: 500; color: var(--fp-muted); }
 .fp-lkey-unit { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
-.fp-lkey-unit:empty { display: none; }
+.fp-lkey-side { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
+.fp-lane-note { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--fp-muted); }
 .fp-mode { display: flex; height: 30px; flex-shrink: 0; margin-left: auto; overflow: hidden; border: 1px solid var(--fp-rule); border-radius: 8px; background: var(--fp-bg); }
 .fp-mode button { padding: 0 12px; border: 0; border-left: 1px solid var(--fp-rule); background: transparent; color: var(--fp-ink-2); font-size: 13px; font-weight: 500; letter-spacing: 0; }
 .fp-mode button:first-child { border-left: 0; }

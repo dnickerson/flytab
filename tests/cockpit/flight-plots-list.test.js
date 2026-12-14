@@ -247,6 +247,55 @@ describe('FlightPlotsList table', () => {
         expect(rowsOf(host).map((r) => r.dataset.name)).toEqual(['20261207_KLKR-KLKR.csv', '20261203_KLKR-KLKR.csv']);
     });
 
+    it('recordings with no engine data are not listed: one muted line under the table counts them (R20)', () => {
+        const { host, list } = makeList();
+        const ok = rec('20261207_KLKR-KLKR.csv');
+        const nd = (name, size) => rec(name, { size, error: 'no data', first: null, durMs: 0 });
+        const empties = [nd('20261027_1449Z.csv', 405), nd('20261018_KN52-KN52_3.csv', 18133), nd('20260529_2249Z.csv', 18298)];
+        list.render([ok, ...empties].map((r) => entry(r.name, r.size)), [ok, ...empties], MI, []);
+        expect(rowsOf(host).map((r) => r.dataset.name)).toEqual([ok.name]);
+        const note = host.querySelector('.fp-nodata');
+        expect(note.textContent).toBe('3 recordings have no engine data (not shown)');
+        expect(note.hidden).toBe(false);
+        expect(note.closest('.fp-table')).not.toBeNull();
+        expect(host.querySelector('.fp-tbody').contains(note)).toBe(false);   // under the table, not a row
+        // singular
+        list.render([ok, empties[0]].map((r) => entry(r.name, r.size)), [ok, empties[0]], MI, []);
+        expect(note.textContent).toBe('1 recording has no engine data (not shown)');
+        // none: no line
+        list.render([entry(ok.name)], [ok], MI, []);
+        expect(note.hidden).toBe(true);
+        expect(note.textContent).toBe('');
+    });
+
+    it('a no-data copy (same size and date, route name) counts once', () => {
+        const { host, list } = makeList();
+        const a = rec('20261018_2225Z.csv', { size: 19856, error: 'no data' }), b = rec('20261018_KN52-20NR.csv', { size: 19856, error: 'no data' });
+        list.render([a, b].map((r) => entry(r.name, r.size)), [a, b], MI, []);
+        expect(rowsOf(host)).toHaveLength(0);
+        expect(host.querySelector('.fp-nodata').textContent).toBe('1 recording has no engine data (not shown)');
+    });
+
+    it('another unreadable file keeps its "Couldn\'t read file" row, once per copy pair', () => {
+        const { host, list } = makeList();
+        const a = rec('20261018_2225Z.csv', { size: 99, error: 'too many rows' }), b = rec('20261018_KN52-20NR.csv', { size: 99, error: 'too many rows' });
+        list.render([a, b].map((r) => entry(r.name, r.size)), [a, b], MI, []);
+        const rows = rowsOf(host);
+        expect(rows.map((r) => r.dataset.name)).toEqual([b.name]);
+        expect(rows[0].querySelector('.fp-marks').textContent).toBe('Couldn\'t read file');
+        expect(host.querySelector('.fp-nodata').hidden).toBe(true);
+    });
+
+    it('the no-data line goes while a message replaces the table', () => {
+        const { host, list } = makeList();
+        const nd = rec('20261027_1449Z.csv', { size: 405, error: 'no data' });
+        list.render([entry(nd.name, 405)], [nd], MI, []);
+        expect(host.querySelector('.fp-nodata').hidden).toBe(false);
+        expect(host.querySelector('.fp-empty').textContent).toBe('No recorded flights');
+        list.setMessage('Loading…');
+        expect(host.querySelector('.fp-nodata').hidden).toBe(true);
+    });
+
     it('"Ground run" for a file that is not airborne', () => {
         const { host, list } = makeList();
         const g = rec('20261203_KLKR-KLKR.csv', { airborne: false, durMs: 4 * 60000 });

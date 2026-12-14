@@ -109,6 +109,7 @@ class FlightPlotsList {
         this._modelInfo = null;
         this._maintenance = [];
         this._tbodyEl.textContent = '';
+        this._setNoData(0);
     }
 
     destroy() {
@@ -179,7 +180,10 @@ class FlightPlotsList {
         this._progressEl = this._el_('span', 'fp-progress');
         this._headCells.marks.appendChild(this._progressEl);
         this._tbodyEl = this._el_('div', 'fp-tbody');
-        table.append(this._theadEl, this._tbodyEl);
+        // Recordings with no engine data are left out of the table: one muted line says how many (R20).
+        this._noDataEl = this._el_('div', 'fp-nodata');
+        this._noDataEl.hidden = true;
+        table.append(this._theadEl, this._tbodyEl, this._noDataEl);
 
         root.append(trend, table);
         this._parent.appendChild(root);
@@ -211,14 +215,20 @@ class FlightPlotsList {
         return mi && mi.model ? mi.model.id : 'none';
     }
 
+    /**
+     * Table rows, sorted. A copy hidden by FlightNormalCache.dedupe is left out; so is a recording
+     * with no engine data (parseCsv's NO_DATA), counted in this._noData instead (R20).
+     */
     _rows() {
         const byName = new Map(this._records.map((r) => [r.name, r]));
         const hidden = FlightNormalCache.dedupe(this._records).hidden;
         const rows = [];
+        this._noData = 0;
         for (const e of this._listing) {
             if (hidden.has(e.name)) continue;
             const p = FlightPlotsData.parseName(e.name);
             const rec = byName.get(e.name) || null;
+            if (rec && rec.error === FlightPlotsData.NO_DATA) { this._noData++; continue; }
             const ok = rec && !rec.error && Number.isFinite(rec.firstMs) && Number.isFinite(rec.lastMs);
             rows.push({ name: e.name, date: p.date, from: p.from, to: p.to, part: p.part,
                 route: p.from ? p.from + ' → ' + p.to : null,
@@ -231,11 +241,13 @@ class FlightPlotsList {
     _renderTable() {
         this._renderHead();
         this._tbodyEl.textContent = '';
+        this._setNoData(0);
         if (this._message != null) {
             this._tbodyEl.appendChild(this._el_('div', 'fp-empty', this._message));
             return;
         }
         const rows = this._rows();
+        this._setNoData(this._noData);
         if (!rows.length) {
             this._tbodyEl.appendChild(this._el_('div', 'fp-empty', 'No recorded flights'));
             return;
@@ -244,6 +256,13 @@ class FlightPlotsList {
         const frag = document.createDocumentFragment();
         for (const r of rows) frag.appendChild(this._row(r, modelId));
         this._tbodyEl.appendChild(frag);
+    }
+
+    /** "3 recordings have no engine data (not shown)" / "1 recording has …"; hidden at 0. */
+    _setNoData(n) {
+        this._noDataEl.textContent = n > 0
+            ? n + (n === 1 ? ' recording has' : ' recordings have') + ' no engine data (not shown)' : '';
+        this._noDataEl.hidden = !(n > 0);
     }
 
     _row(r, modelId) {

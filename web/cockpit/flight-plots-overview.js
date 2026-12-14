@@ -255,11 +255,34 @@ class FlightPlotsOverview {
         }
     }
 
-    /** Highest altitude per pixel column (NaN where none): the silhouette's envelope. */
+    /**
+     * Runs of pixel columns for the silhouette (ruling R20): each run lists the indices of the
+     * columns that have a value, in order. Two neighbouring columns with a value join, across any
+     * empty columns between them, when the time from the last row of the first to the first row of
+     * the second is at most gapMs (FlightPlotsData.GAP_MS, the charts' rule for lines); a longer
+     * step starts a new run. Empty columns are only pixels no row landed on, not missing data.
+     */
+    static silhouetteRuns(cols, tFirst, tLast, gapMs) {
+        const runs = [];
+        let cur = null, prev = -1;
+        for (let k = 0; k < cols.length; k++) {
+            if (!Number.isFinite(cols[k])) continue;
+            if (!cur || !(tFirst[k] - tLast[prev] <= gapMs)) runs.push(cur = []);
+            cur.push(k);
+            prev = k;
+        }
+        return runs;
+    }
+
+    /**
+     * Highest altitude per pixel column (NaN where none): the silhouette's envelope, with the
+     * first and last row time in each column (for silhouetteRuns).
+     */
     _silhouette(g) {
         const width = Math.max(1, Math.round(g.R - g.L));
         if (this._sil && this._sil.width === width) return this._sil;
         const cols = new Float64Array(width + 1).fill(NaN);
+        const tFirst = new Float64Array(width + 1).fill(NaN), tLast = new Float64Array(width + 1).fill(NaN);
         let lo = Infinity, hi = -Infinity;
         const a = this._alt, t = this._times;
         if (a) {
@@ -268,11 +291,14 @@ class FlightPlotsOverview {
                 if (!Number.isFinite(v)) continue;
                 const k = Math.min(width, Math.max(0, Math.round(this._x(t[i], g) - g.L)));
                 if (!(cols[k] >= v)) cols[k] = v;
+                if (!(tFirst[k] <= t[i])) tFirst[k] = t[i];
+                if (!(tLast[k] >= t[i])) tLast[k] = t[i];
                 if (v < lo) lo = v;
                 if (v > hi) hi = v;
             }
         }
-        this._sil = { width, cols, lo, hi };
+        const runs = FlightPlotsOverview.silhouetteRuns(cols, tFirst, tLast, FlightPlotsData.GAP_MS);
+        this._sil = { width, cols, runs, lo, hi };
         return this._sil;
     }
 
@@ -283,13 +309,8 @@ class FlightPlotsOverview {
         const C = FlightPlotsOverview.COLORS;
         const h = g.bot - g.top - 4;
         const y = (v) => (s.hi - s.lo >= 1 ? g.bot - (v - s.lo) / (s.hi - s.lo) * h : g.bot - 1);
-        // segments of consecutive columns with a value; a column with none breaks the line
-        const segs = [];
-        let cur = null;
-        for (let k = 0; k < s.cols.length; k++) {
-            const v = s.cols[k];
-            if (Number.isFinite(v)) { if (!cur) segs.push(cur = []); cur.push([g.L + k, y(v)]); } else cur = null;
-        }
+        // one segment per run: empty columns are bridged unless the rows either side are > 5 s apart
+        const segs = s.runs.map((run) => run.map((k) => [g.L + k, y(s.cols[k])]));
         ctx.save();
         for (const seg of segs) {
             ctx.beginPath();

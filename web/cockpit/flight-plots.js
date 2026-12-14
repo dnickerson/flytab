@@ -31,6 +31,9 @@ class FlightPlots {
     static LINE_WIDTH = 1.75;
     /** Attention shading: amber at 13 % opacity. */
     static SHADE_ALPHA = 0.13;
+    /** vs normal gap band labels (R20): ticks' size and weight, inset from the band's left edge. */
+    static BAND_FONT = '500 12px Roboto, sans-serif';
+    static BAND_PAD_PX = 6;
     /** Actual lines are a trailing average over this window unless smoothing is 'raw'. */
     static SMOOTH_MS = 30000;
     /** A vs normal axis with no residual at all (or a flat one) spans ±this many °F around 0. */
@@ -702,7 +705,7 @@ class FlightPlots {
         if (!model || !data) return null;
         const r = this._resid;
         if (r && r.model === model && r.data === data) return r.cols;
-        let cols = null;
+        let cols = null, reasonRows = null;
         try {
             const rows = FlightNormal.rows(data);
             const wm = FlightNormal.windowMeans(rows, 60000);
@@ -712,11 +715,66 @@ class FlightPlots {
                 for (let i = 0; i < rows.n; i++) a[i] = FlightNormal.residual60(model, wm, i, out);
                 cols[name] = a;
             });
+            // what FlightNormal.noNormalReason reads, without the feature matrices
+            reasonRows = { n: rows.n, t: rows.t, rpm: rows.rpm, spd: rows.spd, why: rows.why };
         } catch {
             cols = null;
         }
-        this._resid = { model, data, cols };
+        this._resid = { model, data, cols, rows: reasonRows, stretches: new Map() };
         return cols;
+    }
+
+    /**
+     * The readings chart i draws, { left, right }: everything shown, except that in vs normal a
+     * chart of one cylinder group plus other readings draws its cylinders only (ruling R20).
+     */
+    _drawn(i) {
+        const shown = this._displayLayout()[i];
+        if (this._chartMode(i) !== 'normal' || !FlightPlotsData.cylinderGroup(shown)) return shown;
+        const cyl = FlightPlotsData.isCylinder;
+        return { left: shown.left.filter(cyl), right: shown.right.filter(cyl) };
+    }
+
+    /** Display names of chart i's readings that vs normal hides (_drawn), in layout order. */
+    _hiddenInNormal(i) {
+        const shown = this._displayLayout()[i];
+        if (this._chartMode(i) !== 'normal' || !FlightPlotsData.cylinderGroup(shown)) return [];
+        return [...shown.left, ...shown.right].filter((n) => !FlightPlotsData.isCylinder(n)).map(FlightPlotsData.displayName);
+    }
+
+    /**
+     * Chart i's vs normal gaps to explain, [{ startMs, endMs, reason }] (FlightNormal.noNormalStretches):
+     * rows where one of its drawn CHT/EGT lines has no normal. Cached per flight, model and set of lines.
+     */
+    _noNormalStretches(i) {
+        const cols = this._residuals();
+        const r = this._resid;
+        if (!cols || !r || !r.rows) return [];
+        const drawn = this._drawn(i);
+        const names = [...drawn.left, ...drawn.right].filter((n) => FlightNormal.OUTPUTS.includes(n));
+        if (!names.length) return [];
+        const key = names.join('\n');
+        let st = r.stretches.get(key);
+        if (!st) {
+            const none = new Uint8Array(r.rows.n);
+            for (let k = 0; k < none.length; k++) none[k] = names.some((n) => !Number.isFinite(cols[n][k])) ? 1 : 0;
+            st = FlightNormal.noNormalStretches(r.rows, none);
+            r.stretches.set(key, st);
+        }
+        return st;
+    }
+
+    /**
+     * text, or its longest start of at least minChars characters plus "…", that measures at most
+     * maxW px on ctx; '' when not even that fits (a band label is cut, never overdrawn).
+     */
+    static fitLabel(ctx, text, maxW, minChars = 3) {
+        if (ctx.measureText(text).width <= maxW) return text;
+        for (let n = text.length - 1; n >= minChars; n--) {
+            const t = text.slice(0, n).trimEnd() + '\u2026';
+            if (ctx.measureText(t).width <= maxW) return t;
+        }
+        return '';
     }
 
     /** The series a lane draws for one reading: vs normal, the raw column, or its 30 s average. */
@@ -818,6 +876,7 @@ class FlightPlots {
         const shown = this._displayLayout()[i];
         const colours = FlightPlots._colours(shown);
         const name = FlightPlotsData.chartName(shown);
+        const D = FlightPlotsData.displayName;
         const nameEl = this._el_('div', 'fp-lane-name');
         const unit = / °F$/.exec(name);
         if (unit) nameEl.append(document.createTextNode(name.slice(0, unit.index)), this._el_('span', 'fp-lane-unit', unit[0]));
@@ -829,8 +888,8 @@ class FlightPlots {
                 const axis = this._el_('div', 'fp-axis fp-axis-' + side);
                 axis.appendChild(this._el_('span', 'fp-axis-label', side === 'left' ? 'Left:' : 'Right:'));
                 shown[side].forEach((n, k) => {
-                    const chip = this._button('fp-chip', n, () => this._removeReading(i, side, n));
-                    chip.setAttribute('aria-label', 'Remove ' + n);
+                    const chip = this._button('fp-chip', D(n), () => this._removeReading(i, side, n));
+                    chip.setAttribute('aria-label', 'Remove ' + D(n));
                     // Inline hex on purpose: the chip matches its Chart.js line, and Chart.js can't
                     // read CSS variables. The colours are fixed constants, not file data.
                     chip.style.borderColor = colours[side][k];
@@ -842,22 +901,31 @@ class FlightPlots {
                 head.appendChild(axis);
             }
         } else {
-            // "Cyl 1" only where the lane name says which temperature it is.
-            const cyl = name === 'CHT °F' || name === 'EGT °F';
+            // "Cyl 1" only where the lane name says which temperature it is (one cylinder group).
+            const cyl = !!FlightPlotsData.cylinderGroup(shown);
+            const drawn = this._drawn(i);
             const keys = this._el_('div', 'fp-lkeys');
             for (const side of ['left', 'right']) {
                 shown[side].forEach((n, k) => {
+                    if (!drawn[side].includes(n)) return;   // hidden in vs normal (R20): named in the note
                     const key = this._el_('span', 'fp-lkey');
                     const sw = this._el_('i', 'fp-lkey-sw');
                     sw.style.background = colours[side][k];   // fixed constant, as on the chip
+                    // One text run, so the key reads "Name value unit" plus ", right" (R20).
+                    const text = this._el_('span', 'fp-lkey-text');
                     const val = this._el_('b', 'fp-lkey-val');
                     const u = this._el_('small', 'fp-lkey-unit');
-                    key.append(sw, this._el_('span', 'fp-lkey-name', cyl ? 'Cyl ' + n.slice(4) : n), val, u);
+                    const label = cyl && FlightPlotsData.isCylinder(n) ? 'Cyl ' + n.slice(4) : D(n);
+                    text.append(this._el_('span', 'fp-lkey-name', label), val, u,
+                        this._el_('small', 'fp-lkey-side', side === 'right' ? ', right' : ''));
+                    key.append(sw, text);
                     keys.appendChild(key);
                     this._keyEls[i].push({ name: n, side, val, unit: u, key });
                 });
             }
             head.appendChild(keys);
+            const hidden = this._hiddenInNormal(i);
+            if (hidden.length) head.appendChild(this._el_('div', 'fp-lane-note', hidden.join(', ') + ' hidden in vs normal'));
         }
         if (FlightPlots._holdsOutput(shown)) {
             const mode = this._chartMode(i);
@@ -884,8 +952,9 @@ class FlightPlots {
 
     /**
      * Keys at the cursor: the recorded value (never the averaged one) and its unit, or in vs normal
-     * the difference ("+14°", "no normal here" where the row doesn't qualify); "right" for a
-     * right-axis reading. Before the first tap, names only.
+     * the difference ("+14°", "no normal here" where the row doesn't qualify). Every key reads
+     * "Name value unit", and a right-axis one ends ", right" (R20); before the first tap, "Name" /
+     * "Name, right".
      */
     _updateKeys() {
         if (!this._data) return;
@@ -904,10 +973,9 @@ class FlightPlots {
                     } else {
                         ({ value, unit } = FlightPlotsData.keyValue(k.name, columns[k.name][idx]));
                     }
-                    if (k.side === 'right') unit = unit ? unit + ', right' : 'right';
                 }
-                k.val.textContent = value;
-                k.unit.textContent = unit;
+                k.val.textContent = value ? ' ' + value : '';
+                k.unit.textContent = unit ? ' ' + unit : '';
                 k.key.classList.toggle('fp-lkey-none', none);
             }
         });
@@ -931,12 +999,13 @@ class FlightPlots {
     }
 
     _makeChart(i) {
-        const shown = this._displayLayout()[i];
+        const shown = this._drawn(i);   // in vs normal a one-group chart draws its cylinders only (R20)
         const canvas = this._blocks[i].querySelector('canvas');
         const self = this;
         const C = FlightPlots.COLORS, W = FlightPlots.Y_AXIS_WIDTH;
         const normal = this._chartMode(i) === 'normal';
         const resid = normal ? this._residuals() : null;
+        const bands = resid ? this._noNormalStretches(i) : [];
         const isNormal = (n) => !!resid && FlightNormal.OUTPUTS.includes(n);
         const zeroAxes = [];
         if (shown.left.some(isNormal)) zeroAxes.push('yLeft');
@@ -958,8 +1027,9 @@ class FlightPlots {
                 ctx.restore();
             }
         };
-        // Under the lines: each attention mark's span in amber at 13 %, and the zero line of a
-        // vs normal axis.
+        // Under the lines: in vs normal each stretch without a normal as a grey band with its
+        // reason (R20), then each attention mark's span in amber at 13 %, then the zero line of
+        // a vs normal axis.
         const shadePlugin = {
             id: 'fpShade',
             beforeDatasetsDraw(chart) {
@@ -967,6 +1037,22 @@ class FlightPlots {
                 if (!a || !x) return;
                 const ctx = chart.ctx;
                 ctx.save();
+                for (const b of bands) {
+                    if (!(b.endMs >= x.min && b.startMs <= x.max)) continue;
+                    const xa = Math.max(a.left, x.getPixelForValue(b.startMs));
+                    const xb = Math.min(a.right, x.getPixelForValue(b.endMs));
+                    if (!(xb > xa)) continue;
+                    ctx.fillStyle = C.grid;
+                    ctx.fillRect(xa, a.top, xb - xa, a.bottom - a.top);
+                    ctx.font = FlightPlots.BAND_FONT;
+                    const P = FlightPlots.BAND_PAD_PX;
+                    const label = FlightPlots.fitLabel(ctx, b.reason, xb - xa - 2 * P);
+                    if (!label) continue;
+                    ctx.fillStyle = C.ink2;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'top';
+                    ctx.fillText(label, xa + P, a.top + 4);   // a fixed reason string, canvas text
+                }
                 if (self._marks.length) {
                     // One rectangle per mark in range, filled once as a single path: where marks
                     // overlap the amber stays 13 % instead of stacking darker.
@@ -1131,7 +1217,10 @@ class FlightPlots {
             if (!groups.has(g)) continue;
             body.appendChild(this._el_('div', 'fp-picker-group', g));
             for (const name of groups.get(g)) {
-                body.appendChild(this._button('fp-picker-row', name, () => { if (this._picker && this._data) this._addReading(this._picker.i, this._picker.side, name); }));
+                const row = this._button('fp-picker-row', FlightPlotsData.displayName(name),
+                    () => { if (this._picker && this._data) this._addReading(this._picker.i, this._picker.side, name); });
+                row.fpName = name;   // the column name: what the layout stores (R20)
+                body.appendChild(row);
             }
         }
         ov.append(head, body);
@@ -1143,7 +1232,7 @@ class FlightPlots {
         if (!this._pickerEl || !this._picker) return;
         const axis = (this._layout[this._picker.i] || { left: [], right: [] })[this._picker.side];
         for (const r of this._pickerEl.querySelectorAll('.fp-picker-row')) {
-            r.classList.toggle('fp-picked', axis.includes(r.textContent));
+            r.classList.toggle('fp-picked', axis.includes(r.fpName));
         }
     }
 

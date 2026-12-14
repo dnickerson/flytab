@@ -67,11 +67,11 @@ const editOn = () => { if (!fp._editing) click(q('.fp-edit-charts')[0]); };
 const editOff = () => { if (fp._editing) click(q('.fp-edit-charts')[0]); };
 /** Lane i's legend keys as { name: value } (Task 10: the keys are the readout). */
 const keyVals = (i) => Object.fromEntries([...q('.fp-block')[i].querySelectorAll('.fp-lkey')]
-    .map((k) => [k.querySelector('.fp-lkey-name').textContent, k.querySelector('.fp-lkey-val').textContent]));
+    .map((k) => [k.querySelector('.fp-lkey-name').textContent, k.querySelector('.fp-lkey-val').textContent.trim()]));
 const pickerAdd = (chartIdx, side, name) => {
     editOn();
     click(q('.fp-block')[chartIdx].querySelector(`.fp-add-${side}`));
-    const r = q('.fp-picker-row').find((e) => e.textContent === name);
+    const r = q('.fp-picker-row').find((e) => e.fpName === name);   // rows show display names (R20)
     click(r);
 };
 
@@ -243,7 +243,7 @@ describe('FlightPlots page', () => {
         fp._setReadout(fp._data.times[1]);
         expect(fp._readoutT).toBe(Date.UTC(2026, 11, 7, 15, 1, 0));
         expect(keyVals(1)['Cyl 1']).toBe('—');      // EGT lane
-        expect(keyVals(0)['Cyl 1']).toBe('371°');   // CHT lane
+        expect(keyVals(0)['Cyl 1']).toBe('371');   // CHT lane
         expect(page().textContent).not.toContain('NaN');
     });
 
@@ -271,7 +271,7 @@ describe('FlightPlots page', () => {
         editOn();
         click(q('.fp-block')[0].querySelector('.fp-add-left'));
         for (const n of plottable) {
-            const row_ = q('.fp-picker-row').find((e) => e.textContent === n);
+            const row_ = q('.fp-picker-row').find((e) => e.fpName === n);
             expect(row_.disabled).toBeFalsy();
             click(row_);
             click(q('.fp-block')[0].querySelector('.fp-add-left'));
@@ -280,7 +280,7 @@ describe('FlightPlots page', () => {
         editOff();
         fp._setReadout(fp._data.times[0]);
         const vals = keyVals(0);
-        for (const n of plottable) expect(vals[n], n).toMatch(/^5/);
+        for (const n of plottable) expect(vals[FlightPlotsData.displayName(n)], n).toMatch(/^5/);
     });
 
     it('hide destroys charts and drops data', async () => {
@@ -342,7 +342,7 @@ describe('FlightPlots page', () => {
         click(q('.fp-chip').find((c) => c.textContent === 'RPM'));
         editOff();
         expect(keyVals(0)).not.toHaveProperty('RPM');
-        expect(keyVals(0)['Cyl 1']).toBe('371°');
+        expect(keyVals(0)['Cyl 1']).toBe('371');
     });
 
     it('open() with a bad name closes the picker', async () => {

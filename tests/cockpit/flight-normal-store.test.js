@@ -268,9 +268,31 @@ describe('dedupe', () => {
         expect(keep.length).toBe(3);
         expect(hidden.size).toBe(0);
     });
-    it('records with an error are never compared and stay in keep', () => {
-        const a = rec('20261207_1500Z.csv', 5, null, null, { error: 'x' }), b = rec('20261207_1501Z.csv', 5, null, null, { error: 'x' });
-        expect(FlightNormalCache.dedupe([a, b]).keep.length).toBe(2);
+    it('error records with the same size and date prefix count as one; the route name wins (R20)', () => {
+        const a = rec('20261018_2225Z.csv', 19856, null, null, { error: 'too many rows' });
+        const b = rec('20261018_KN52-20NR.csv', 19856, null, null, { error: 'too many rows' });
+        for (const order of [[a, b], [b, a]]) {
+            const { keep, hidden } = FlightNormalCache.dedupe(order);
+            expect(keep.map((r) => r.name)).toEqual([b.name]);
+            expect([...hidden]).toEqual([a.name]);
+        }
+        // neither route-named: the smaller name
+        const c = rec('20261027_1449Z.csv', 405, null, null, { error: 'x' }), d = rec('20261027_1451Z.csv', 405, null, null, { error: 'x' });
+        expect(FlightNormalCache.dedupe([d, c]).keep.map((r) => r.name)).toEqual([c.name]);
+    });
+    it('error records with another size or another date are kept apart', () => {
+        const a = rec('20261018_2225Z.csv', 19856, null, null, { error: 'x' });
+        const b = rec('20261018_KN52-KN52.csv', 2621, null, null, { error: 'x' });
+        const c = rec('20261019_KN52-20NR.csv', 19856, null, null, { error: 'x' });
+        const { keep, hidden } = FlightNormalCache.dedupe([a, b, c]);
+        expect(keep.length).toBe(3);
+        expect(hidden.size).toBe(0);
+    });
+    it('an error record is never merged with a readable one of the same size and date', () => {
+        const a = rec('20261018_2225Z.csv', 5, null, null, { error: 'x' }), b = rec('20261018_KN52-20NR.csv', 5, 10, 20);
+        const { keep, hidden } = FlightNormalCache.dedupe([a, b]);
+        expect(keep.map((r) => r.name).sort()).toEqual([a.name, b.name].sort());
+        expect(hidden.size).toBe(0);
     });
 });
 

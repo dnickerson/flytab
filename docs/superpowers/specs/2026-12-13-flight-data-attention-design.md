@@ -86,7 +86,11 @@ match the cockpit instrument fonts **(Dana, 2026-12-10)**.
   `Operating_Condition` is `LEAN`, 0 on `PEAK` or `RICH`) and of RICH (1 on `RICH`, 0 on `LEAN` or `PEAK`), not
   centred or squared. A blank or any other cell is missing, like MP 0; a recording without the column has no
   qualifying rows. The Pi sets the state from smoothed fuel flow against the best-power and best-economy flows
-  expected at that RPM × MP; on 62 flights it cut the per-row EGT residual SD from about 27 °F to about 22 °F.
+  expected at that RPM × MP. In the evidence fit behind R19 (a rough per-row fit on 80,849 airborne-at-power
+  rows of 62 flights, not the shipped model) it cut the per-row EGT residual SD from about 27 °F to about 22 °F.
+  The shipped model (Task 12, measured on the recordings) gains less: per-row EGT 1–4 residual SD
+  28.5 / 27.7 / 27.0 / 26.5 → 27.2 / 26.1 / 25.6 / 25.9 °F, and the 60 s spread (sd60) 24.5 / 23.8 / 23.0 / 21.4
+  → 22.7 / 21.3 / 20.9 / 20.5 °F.
 - Model: ordinary least squares with an intercept (18 terms since R19: the intercept, the 6 + 3 averages, the 6 squares
   and the 2 mixture-state averages; 16 before R19, corrected from "17" on 2026-12-13). The outputs fitted are the **raw**
   CHT/EGT readings of each row (not averaged).

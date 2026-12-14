@@ -164,12 +164,15 @@ class FlightNormalCache {
         return (await this._store.getAll()).filter((r) => wanted.has(r.name));
     }
 
-    /** One recording per flight: same size, firstMs and lastMs is a duplicate. Errors are never compared. */
+    /**
+     * One recording per flight: same size, firstMs and lastMs is a duplicate. A record with an
+     * error has no times: same size and the same date prefix (YYYYMMDD) is a duplicate (ruling R20),
+     * never merged with a readable record. Either way the route-named file wins, then the smaller name.
+     */
     static dedupe(records) {
         const byKey = new Map(), keep = [], hidden = new Set();
         for (const r of records) {
-            if (r.error) { keep.push(r); continue; }
-            const key = `${r.size}|${r.firstMs}|${r.lastMs}`;
+            const key = r.error ? `error|${r.size}|${String(r.name).slice(0, 8)}` : `${r.size}|${r.firstMs}|${r.lastMs}`;
             const cur = byKey.get(key);
             if (!cur) { byKey.set(key, r); continue; }
             const a = FlightNormalCache.ROUTE_RE.test(cur.name), b = FlightNormalCache.ROUTE_RE.test(r.name);

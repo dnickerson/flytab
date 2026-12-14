@@ -177,7 +177,85 @@ class FlightNormal {
             n, t: Float64Array.from(times), X, Y, q, cruise, maxSpeed,
             oilT: Float64Array.from(get('Oil Temp')), oilP: Float64Array.from(get('Oil Pressure')),
             spd, rpm,
+            // per-row inputs for noNormalReason (ruling R20): fuel flow as recorded, MP with 0 as
+            // missing, carb temp, the GPS glitch mask and the Pi's mixture state
+            why: { ff: get('Fuel Flow'), mp, carb, glitch, cond },
         };
+    }
+
+    static NO_NORMAL_MIN_MS = 30000;
+
+    /**
+     * Why row i of rows() output has no normal (ruling R20), first match wins:
+     * "On the ground or low power" when RPM <= 1800 or speed <= 70 kt (either missing counts; in a
+     * GPS-glitch row the masked speed is not read, so a glitch in flight is not "on the ground");
+     * then the first required input missing at the row: fuel flow 0 (or blank), MP 0 or blank,
+     * carb temp blank, a GPS glitch, the mixture state not LEAN / PEAK / RICH; otherwise
+     * "No normal: averages filling" (the trailing 60 s / 300 s windows are still filling, e.g.
+     * after a gap or a dropout).
+     */
+    static noNormalReason(rows, i) {
+        const w = rows.why;
+        if (!(rows.rpm[i] > 1800) || (!w.glitch[i] && !(rows.spd[i] > 70))) return 'On the ground or low power';
+        const ff = w.ff[i];
+        if (!(Number.isFinite(ff) && ff !== 0)) return 'No normal: fuel flow reads 0';
+        if (!Number.isFinite(w.mp[i])) return 'No normal: MP missing';
+        if (!Number.isFinite(w.carb[i])) return 'No normal: carb temp missing';
+        if (w.glitch[i]) return 'No normal: GPS glitch';
+        if (!FlightNormal.MIXTURE_STATES.includes(w.cond[i])) return 'No normal: mixture state missing';
+        return 'No normal: averages filling';
+    }
+
+    /** True when row i is on the ground or at low power (noNormalReason's first test). */
+    static _ground(rows, i) {
+        return !(rows.rpm[i] > 1800) || (!rows.why.glitch[i] && !(rows.spd[i] > 70));
+    }
+
+    /**
+     * The vs normal gaps to explain (ruling R20): [{ startMs, endMs, reason }] in time order.
+     * none[i] is set where the chart's cylinder lines have no normal. A run of such rows lasting
+     * minMs or more (first to last row) is split where it passes between "on the ground or low
+     * power" and airborne at power, so taxi and an in-flight dropout get their own reason; a part
+     * shorter than minMs joins its longer neighbour first (speed or RPM near a threshold must not
+     * cut it into slivers). Each part's reason is noNormalReason at its middle row. Parts are edge
+     * to edge: each ends where the next starts, the last at the run's last row.
+     */
+    static noNormalStretches(rows, none, minMs = FlightNormal.NO_NORMAL_MIN_MS) {
+        const t = rows.t, n = rows.n, out = [];
+        for (let s = 0; s < n; s++) {
+            if (!none[s]) continue;
+            let e = s;
+            while (e + 1 < n && none[e + 1]) e++;
+            if (t[e] - t[s] >= minMs) {
+                const parts = [];
+                for (let i = s; i <= e; i++) {
+                    const g = FlightNormal._ground(rows, i);
+                    const last = parts[parts.length - 1];
+                    if (last && last.g === g) last.b = i; else parts.push({ a: i, b: i, g });
+                }
+                const dur = (p) => t[p.b] - t[p.a];
+                while (parts.length > 1) {
+                    let k = -1;
+                    for (let j = 0; j < parts.length; j++) {
+                        if (dur(parts[j]) < minMs && (k < 0 || dur(parts[j]) < dur(parts[k]))) k = j;
+                    }
+                    if (k < 0) break;
+                    const prev = parts[k - 1], next = parts[k + 1];
+                    const into = !prev ? next : !next ? prev : (dur(next) > dur(prev) ? next : prev);
+                    if (into === prev) prev.b = parts[k].b; else next.a = parts[k].a;
+                    parts.splice(k, 1);
+                    const a = parts[k - 1], b = parts[k];       // now neighbours: join when alike
+                    if (a && b && a.g === b.g) { a.b = b.b; parts.splice(k, 1); }
+                }
+                parts.forEach((p, j) => out.push({
+                    startMs: t[p.a],
+                    endMs: j + 1 < parts.length ? t[parts[j + 1].a] : t[p.b],
+                    reason: FlightNormal.noNormalReason(rows, (p.a + p.b) >> 1),
+                }));
+            }
+            s = e;
+        }
+        return out;
     }
 
     /** FNV-1a 32-bit hash of the UTF-8 bytes of str, as 8 lowercase hex digits. */

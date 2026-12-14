@@ -12,6 +12,11 @@ class FlightPlotsData {
     static TRAFFIC_RE = /_traffic\.csv$/i;
     static MAX_ROWS = 100000;
     static NON_PLOTTABLE = ['Zulu_Time', 'date', 'time_z', 'Operating_Condition', 'ml_phase', 'event'];
+    /**
+     * parseCsv's error when no row has a time: Zulu_Time comes from the engine data only, so a
+     * GPS-only recording or a header-only file has none. The list leaves such files out (R20).
+     */
+    static NO_DATA = 'no data';
 
     /** Epoch ms from 'YYYY-MM-DD' + 'h:mm:ss AM|PM' or 'HH:mm:ss'; null if either part is not parsable. */
     static parseTime(date, time) {
@@ -92,7 +97,7 @@ class FlightPlotsData {
                 }
             }
         }
-        if (!times.length) throw new Error('no data');
+        if (!times.length) throw new Error(FlightPlotsData.NO_DATA);
 
         const columns = Object.create(null);   // keys are untrusted header text
         const plottable = [];
@@ -327,31 +332,59 @@ class FlightPlotsData {
     }
 
     /**
+     * 'CHT' or 'EGT' when the chart's cylinder readings (CHT / EGT 1-4) are of one group only,
+     * with or without other readings; null with none, or with both CHTs and EGTs (ruling R20).
+     */
+    static cylinderGroup(chart) {
+        const names = [...chart.left, ...chart.right];
+        const cht = names.some((n) => /^CHT [1-4]$/.test(n)), egt = names.some((n) => /^EGT [1-4]$/.test(n));
+        return cht && !egt ? 'CHT' : egt && !cht ? 'EGT' : null;
+    }
+
+    /**
      * A chart's name for its lane header, from its readings ({ left, right }), in this order:
-     * all CHT -> "CHT °F", all EGT -> "EGT °F"; holds MP or RPM -> "Power"; holds altitude_ft or
-     * speed_kts -> "Flight"; otherwise the readings joined with ", " ('' for none). Plain text:
-     * the names are untrusted and must reach the DOM through textContent.
+     * one cylinder group, alone or with other readings (R20) -> "CHT °F" / "EGT °F"; holds MP or
+     * RPM -> "Power"; holds altitude_ft or speed_kts -> "Flight"; otherwise the readings' display
+     * names joined with ", " ('' for none). Plain text: the names are untrusted and must reach the
+     * DOM through textContent.
      */
     static chartName(chart) {
         const names = [...chart.left, ...chart.right];
         if (!names.length) return '';
-        if (names.every((n) => /^CHT [1-4]$/.test(n))) return 'CHT \u00b0F';
-        if (names.every((n) => /^EGT [1-4]$/.test(n))) return 'EGT \u00b0F';
+        const group = FlightPlotsData.cylinderGroup(chart);
+        if (group) return group + ' \u00b0F';
         if (names.includes('MP') || names.includes('RPM')) return 'Power';
         if (names.includes('altitude_ft') || names.includes('speed_kts')) return 'Flight';
-        return names.join(', ');
+        return names.map(FlightPlotsData.displayName).join(', ');
+    }
+
+    /**
+     * What the pilot reads for a column (ruling R20): legend keys, edit chips, the add-reading
+     * picker and chart names. The stored layout keeps the column names. A Map, not an object, so
+     * an untrusted header such as "__proto__" or "constructor" is never looked up as a property.
+     */
+    static DISPLAY_NAMES = new Map([
+        ['altitude_ft', 'Altitude'], ['speed_kts', 'Ground speed'], ['Final_Percent_Power', '% power'],
+        ['Fuel Flow', 'Fuel flow'], ['Oil Temp', 'Oil temp'], ['Oil Pressure', 'Oil pressure'],
+        ['Carb Temp', 'Carb temp'], ['RPM', 'RPM'], ['MP', 'MP'],
+    ]);
+
+    /** The display name of a column; any column not listed shows its own name. */
+    static displayName(name) {
+        return FlightPlotsData.DISPLAY_NAMES.has(name) ? FlightPlotsData.DISPLAY_NAMES.get(name) : name;
     }
 
     // ---- Lane legend: units and values ----
 
     /**
-     * Unit and decimals for the lane keys. Temperatures carry "°" on the value itself (the lane
-     * name says °F); a reading not listed shows no unit and up to 2 decimals (formatValue).
+     * Unit and decimals for the lane keys: every key reads "Name value unit" (R20). A reading not
+     * listed shows no unit and up to 2 decimals (formatValue).
      */
     static UNITS = [
-        [/^(?:CHT|EGT) [1-4]$|^(?:Oil Temp|Carb Temp|Max EGT|EGT Spread|CHT Spread)$/, '\u00b0', 0],
+        [/^(?:CHT|EGT) [1-4]$|^(?:Oil Temp|Carb Temp|Max EGT|EGT Spread|CHT Spread)$/, '\u00b0F', 0],
         [/^MP$/, 'inHg', 1],
-        [/^RPM$/, '', 0],
+        [/^RPM$/, 'rpm', 0],
+        [/^Final_Percent_Power$/, '%', 0],
         [/^Fuel Flow$/, 'gph', 1],
         [/^(?:Oil|Fuel) Pressure$/, 'psi', 0],
         [/^Volts$/, 'V', 1],
@@ -364,13 +397,12 @@ class FlightPlotsData {
         return FlightPlotsData.UNITS.find(([re]) => re.test(name)) || null;
     }
 
-    /** { value, unit } of one reading for its key: "1,442°" / "", "22.0" / "inHg"; "—" when blank. */
+    /** { value, unit } of one reading for its key: "1,442" / "°F", "22.0" / "inHg"; "—" when blank. */
     static keyValue(name, v) {
         const u = FlightPlotsData._unitOf(name);
-        if (!Number.isFinite(v)) return { value: '\u2014', unit: u && u[1] !== '\u00b0' ? u[1] : '' };
+        if (!Number.isFinite(v)) return { value: '\u2014', unit: u ? u[1] : '' };
         if (!u) return { value: FlightPlotsData.formatValue(v), unit: '' };
-        const value = v.toLocaleString('en-US', { minimumFractionDigits: u[2], maximumFractionDigits: u[2] });
-        return u[1] === '\u00b0' ? { value: value + '\u00b0', unit: '' } : { value, unit: u[1] };
+        return { value: v.toLocaleString('en-US', { minimumFractionDigits: u[2], maximumFractionDigits: u[2] }), unit: u[1] };
     }
 
     /** A difference from normal as a key value: "+14°", "-3°" (rounded, as the attention marks write it). */

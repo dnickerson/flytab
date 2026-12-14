@@ -402,3 +402,72 @@ describe('the Pi\'s mixture state (ruling R19)', () => {
         expect(N.rows(F.parseCsv(lines(false))).q.every((v) => v === 0)).toBe(true);
     });
 });
+
+describe('why a row has no normal (ruling R20)', () => {
+    const R = (data, i) => N.noNormalReason(N.rows(data), i);
+    it('on the ground or low power: speed <= 70 kt, RPM <= 1800, or either missing', () => {
+        expect(R(make(100, { speed_kts: () => 10 }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { speed_kts: () => 70 }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { RPM: () => 1800 }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { RPM: () => NaN }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, { speed_kts: () => NaN }), 50)).toBe('On the ground or low power');
+        expect(R(make(100, {}, ['speed_kts']), 50)).toBe('On the ground or low power');
+    });
+    it('the first required input that is missing at the row, in order', () => {
+        expect(R(make(100, { 'Fuel Flow': () => 0 }), 50)).toBe('No normal: fuel flow reads 0');
+        expect(R(make(100, { 'Fuel Flow': () => 0, MP: () => 0, 'Carb Temp': () => NaN }), 50)).toBe('No normal: fuel flow reads 0');
+        expect(R(make(100, { MP: () => 0 }), 50)).toBe('No normal: MP missing');
+        expect(R(make(100, { MP: () => NaN, 'Carb Temp': () => NaN }), 50)).toBe('No normal: MP missing');
+        expect(R(make(100, { 'Carb Temp': () => NaN }), 50)).toBe('No normal: carb temp missing');
+        expect(R(make(100, {}, ['Carb Temp']), 50)).toBe('No normal: carb temp missing');
+        expect(R(make(100, { Operating_Condition: () => '' }), 50)).toBe('No normal: mixture state missing');
+        expect(R(make(100, { Operating_Condition: () => 'LEANISH' }), 50)).toBe('No normal: mixture state missing');
+    });
+    it('a GPS glitch is not "on the ground" though its speed is masked', () => {
+        const d = make(100, { altitude_ft: (i) => (i >= 40 && i < 46 ? 25000 : 6000), speed_kts: (i) => (i >= 40 && i < 46 ? 600 : 120) });
+        expect(N.rows(d).spd[42]).toBeNaN();
+        expect(R(d, 42)).toBe('No normal: GPS glitch');
+        // ground still wins on RPM
+        const g = make(100, { altitude_ft: (i) => (i >= 40 && i < 46 ? 25000 : 6000), RPM: () => 1000 });
+        expect(R(g, 42)).toBe('On the ground or low power');
+    });
+    it('otherwise the averages are filling', () => {
+        expect(R(make(100), 50)).toBe('No normal: averages filling');
+    });
+});
+
+describe('stretches with no normal (ruling R20)', () => {
+    const mask = (n, f) => Uint8Array.from({ length: n }, (_, i) => (f(i) ? 1 : 0));
+    const S = (data, none) => N.noNormalStretches(N.rows(data), none);
+    const at = (s) => T0 + s * 1000;
+
+    it('a stretch of 30 s or more is kept; under 30 s is not', () => {
+        const d = make(300);
+        expect(S(d, mask(300, (i) => i >= 100 && i <= 130))).toEqual([
+            { startMs: at(100), endMs: at(130), reason: 'No normal: averages filling' }]);
+        expect(S(d, mask(300, (i) => i >= 100 && i <= 129))).toEqual([]);
+        expect(S(d, mask(300, () => false))).toEqual([]);
+    });
+    it('the reason is read at the stretch\'s middle row', () => {
+        const ffOff = (to) => make(300, { 'Fuel Flow': (i) => (i >= 100 && i <= to ? 0 : 9) });
+        const none = mask(300, (i) => i >= 100 && i <= 200);   // middle row 150
+        expect(S(ffOff(160), none)[0].reason).toBe('No normal: fuel flow reads 0');
+        expect(S(ffOff(140), none)[0].reason).toBe('No normal: averages filling');
+    });
+    it('the ground part and the airborne part of one stretch are labelled apart, edge to edge', () => {
+        const d = make(400, { speed_kts: (i) => (i < 180 ? 10 : 120), 'Fuel Flow': (i) => (i < 300 ? 0 : 9) });
+        expect(S(d, mask(400, (i) => i < 330))).toEqual([
+            { startMs: at(0), endMs: at(180), reason: 'On the ground or low power' },
+            { startMs: at(180), endMs: at(329), reason: 'No normal: fuel flow reads 0' },
+        ]);
+    });
+    it('a ground or airborne flicker under 30 s joins its neighbour', () => {
+        const d = make(400, { speed_kts: (i) => (i >= 100 && i < 110 ? 60 : 120), 'Fuel Flow': () => 0 });
+        expect(S(d, mask(400, (i) => i < 300))).toEqual([
+            { startMs: at(0), endMs: at(299), reason: 'No normal: fuel flow reads 0' }]);
+        // a short airborne part at the end of a ground stretch is ground too
+        const g = make(400, { speed_kts: (i) => (i < 200 ? 10 : 120) });
+        expect(S(g, mask(400, (i) => i < 220))).toEqual([
+            { startMs: at(0), endMs: at(219), reason: 'On the ground or low power' }]);
+    });
+});

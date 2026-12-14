@@ -111,6 +111,15 @@ describe('Flight Data CSS', () => {
         expect(BLOCK).not.toMatch(/\.fp-readout\b/);
     });
 
+    it('R20: ", right" and the hidden-in-vs-normal note are muted 12 px; the no-data line under the list is muted', () => {
+        for (const sel of ['.fp-lkey-side', '.fp-lane-note']) {
+            expect(rule(sel)['font-size']).toBe('12px');
+            expect(rule(sel)['color']).toBe('var(--fp-muted)');
+        }
+        expect(rule('.fp-nodata')['color']).toBe('var(--fp-muted)');
+        expect(rule('.fp-lkey-text')['white-space']).toBe('nowrap');
+    });
+
     it('the overview strip is 78 px on the panel colour; the route title is 24/700', () => {
         expect(rule('.fp-over')['height']).toBe('78px');
         expect(rule('.fp-over')['background']).toBe('var(--fp-panel)');
