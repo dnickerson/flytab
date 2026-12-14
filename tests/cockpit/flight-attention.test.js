@@ -18,11 +18,18 @@ const LIMITS = { egtCaution: 1500, egtDanger: 1650, chtCaution: 380, chtDanger: 
 function zeroModel(sd60 = 5) {
     return { B: new Float64Array(128), sd: new Float64Array(8).fill(5), n: 1000, id: 1, sd60: new Float64Array(8).fill(sd60) };
 }
-/** n 1 s rows; fn(i, ybar, row) may edit ybar (8), oilT, oilP. */
+/** n 1 s rows; fn(i, ybar, row) may edit ybar (8), oilT, oilP; limits copies them after. */
 function series(n, fn) {
     const s = { t: new Float64Array(n), xbar: new Float32Array(n * 16), ybar: new Float32Array(n * 8),
         oilT: new Float32Array(n).fill(200), oilP: new Float32Array(n).fill(70) };
     for (let i = 0; i < n; i++) { s.t[i] = T0 + i * 1000; if (fn) fn(i, s.ybar.subarray(i * 8, i * 8 + 8), s); }
+    // limit marks read series.limits (ruling R16); here it mirrors the same readings
+    s.limits = { t: Float64Array.from(s.t), cht: new Float32Array(n * 4), egt: new Float32Array(n * 4),
+        oilT: Float32Array.from(s.oilT), oilP: Float32Array.from(s.oilP) };
+    for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) {
+        s.limits.cht[i * 4 + c] = s.ybar[i * 8 + c];
+        s.limits.egt[i * 4 + c] = s.ybar[i * 8 + 4 + c];
+    }
     return s;
 }
 
@@ -145,6 +152,60 @@ describe('FlightAttention limit marks use the ENG page rules; peak over passing 
         const s = series(400, (i, y) => { y[1] = (i < 130 || (i >= 170 && i < 300)) ? 30 : 5; });
         const m = A.marks(zeroModel(8), s, LIMITS).find((x) => x.kind === 'off');
         expect(m.peak).toBe(30);
+    });
+});
+
+describe('limit marks cover every airborne row at power (ruling R16)', () => {
+    /** A 30-min 1 Hz flight in parseCsv shape; CHT 1 at 450 F (danger 435) from minute 10 to 20. */
+    function flight(over = {}, omit = []) {
+        const n = 1800;
+        const def = {
+            'MP': (i) => 23 + 2 * Math.sin(i / 37), 'RPM': (i) => 2350 + 80 * Math.sin(i / 53),
+            'Fuel Flow': (i) => 9 + Math.sin(i / 29), 'altitude_ft': (i) => 6000 + 1500 * Math.sin(i / 211),
+            'Carb Temp': (i) => 60 + 10 * Math.sin(i / 97), 'speed_kts': (i) => 125 + 15 * Math.sin(i / 71),
+            'CHT 1': (i) => (i >= 600 && i < 1200 ? 450 : 350), 'CHT 2': () => 340, 'CHT 3': () => 330, 'CHT 4': () => 345,
+            'EGT 1': () => 1400, 'EGT 2': () => 1390, 'EGT 3': () => 1380, 'EGT 4': () => 1410,
+            'Oil Temp': () => 190, 'Oil Pressure': () => 70,
+        };
+        const times = Array.from({ length: n }, (_, i) => T0 + i * 1000);
+        const columns = Object.create(null);
+        for (const [k, f] of Object.entries({ ...def, ...over })) {
+            if (!omit.includes(k)) columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
+        }
+        return { times, columns };
+    }
+    const texts = (data) => A.marks(null, FlightNormal.summarize(data).series, LIMITS)
+        .filter((m) => m.kind === 'limit').map((m) => m.text);
+
+    it('(a) all columns present -> CHT 1 danger', () => {
+        expect(texts(flight())).toEqual(['CHT 1 danger']);
+    });
+    it('(b) no Carb Temp column -> CHT 1 danger', () => {
+        expect(texts(flight({}, ['Carb Temp']))).toEqual(['CHT 1 danger']);
+    });
+    it('(c) fuel flow 0 throughout -> CHT 1 danger', () => {
+        expect(texts(flight({ 'Fuel Flow': () => 0 }))).toEqual(['CHT 1 danger']);
+    });
+    it('(d) MP missing -> CHT 1 danger', () => {
+        expect(texts(flight({}, ['MP']))).toEqual(['CHT 1 danger']);
+    });
+    it('a dead CHT 3 (all 0) does not stop the CHT 1 mark', () => {
+        expect(texts(flight({ 'CHT 3': () => 0 }))).toEqual(['CHT 1 danger']);
+    });
+    it('the mark spans the exceedance and reports the 60 s mean peak', () => {
+        const m = A.marks(null, FlightNormal.summarize(flight({}, ['Carb Temp'])).series, LIMITS);
+        expect(m).toHaveLength(1);
+        expect(m[0]).toMatchObject({ kind: 'limit', reading: 'CHT 1', level: 'danger', peak: 450 });
+        expect(m[0].startMs).toBeGreaterThanOrEqual(T0 + 600000);
+        expect(m[0].endMs).toBeLessThan(T0 + 1260000);
+    });
+    it('limit marks come from series.limits, never from the reduced series', () => {
+        const s = series(300, (i, y) => { y[0] = 450; });
+        delete s.limits;
+        expect(A.marks(null, s, LIMITS)).toEqual([]);
+        const quiet = series(300);
+        quiet.limits.cht.fill(450);
+        expect(A.marks(null, quiet, LIMITS).map((m) => m.text)).toEqual(['CHT 1 danger', 'CHT 2 danger', 'CHT 3 danger', 'CHT 4 danger']);
     });
 });
 

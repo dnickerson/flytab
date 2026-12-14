@@ -55,8 +55,8 @@ function sums(n, diffs = [0, 0, 0, 0, 0, 0, 0, 0]) {
     return s;
 }
 const ZERO_MODEL = { id: 'm1', B: new Float64Array(16 * 8) };
-function rec(name, { first = T0, durMs = 28 * 60000, airborne = true, cruiseN = 300, diffs, marks = { modelId: 'm1', count: 0 }, size = 1000, error = null } = {}) {
-    return { name, size, modified: 1, firstMs: first, lastMs: first + durMs, maxSpeed: airborne ? 140 : 0, airborne,
+function rec(name, { first = T0, durMs = 28 * 60000, airborne = true, cruiseN = 300, stepMs = 1000, diffs, marks = { modelId: 'm1', count: 0 }, size = 1000, error = null } = {}) {
+    return { name, size, modified: 1, firstMs: first, lastMs: first + durMs, maxSpeed: airborne ? 140 : 0, airborne, rowStepMs: stepMs,
         sums: sums(airborne ? 500 : 0, diffs), cruise: sums(airborne ? cruiseN : 0, diffs), series: { t: new Float64Array(0) },
         error, marks, version: FN.FEATURE_VERSION };
 }
@@ -347,6 +347,38 @@ describe('FlightPlotsList trend', () => {
             list.render([entry('20261207_KLKR-KLKR.csv')], [], { model: null, airborne: 0, reason }, []);
             expect(host.querySelector('.fp-trend-msg').textContent).toBe('Couldn\'t learn normal from these flights');
         }
+    });
+
+    it('a minute of cruise is time, not rows: at 0.5 Hz 30 rows count, 29 do not', () => {
+        const { list } = makeList();
+        const a = rec('20261207_KLKR-KLKR.csv', { cruiseN: 30, stepMs: 2000, diffs: [5, 5, 5, 5, 5, 5, 5, 5] });
+        const b = rec('20261203_KLKR-KLKR.csv', { first: T0 - 4 * DAY, cruiseN: 29, stepMs: 2000, diffs: [9, 9, 9, 9, 9, 9, 9, 9] });
+        const c = rec('20261201_KLKR-KLKR.csv', { first: T0 - 6 * DAY, cruiseN: 60, stepMs: 1000, diffs: [7, 7, 7, 7, 7, 7, 7, 7] });
+        list.render([entry(a.name), entry(b.name), entry(c.name)], [a, b, c], MI, []);
+        const xs = StubChart.instances.at(-1).data.datasets[0].data.map((p) => p.x).sort();
+        expect(xs).toEqual([T0 - 6 * DAY, T0]);
+    });
+
+    it('a 0.5 Hz recording with 70 s of cruise (35 rows) is in the trend', () => {
+        // 2 s rows: 600 s at 90 kt, 70 s at 120 kt (cruise), then 90 kt again; steady RPM and altitude
+        const n = 500, times = Array.from({ length: n }, (_, i) => T0 + i * 2000);
+        const val = {
+            'MP': (i) => 23 + Math.sin(i / 7), 'RPM': (i) => 2400 + 20 * Math.sin(i / 5), 'Fuel Flow': (i) => 8 + 0.3 * Math.sin(i / 9),
+            'altitude_ft': () => 5000, 'Carb Temp': (i) => 60 + Math.sin(i / 11),
+            'speed_kts': (i) => (i >= 300 && i < 335 ? 120 : 90),
+            'CHT 1': () => 350, 'CHT 2': () => 340, 'CHT 3': () => 330, 'CHT 4': () => 345,
+            'EGT 1': () => 1400, 'EGT 2': () => 1390, 'EGT 3': () => 1380, 'EGT 4': () => 1410,
+            'Oil Temp': () => 190, 'Oil Pressure': () => 70,
+        };
+        const columns = Object.create(null);
+        for (const [k, f] of Object.entries(val)) columns[k] = Float64Array.from({ length: n }, (_, i) => f(i));
+        const s = FN.summarize({ times, columns });
+        expect(s.rowStepMs).toBe(2000);
+        expect(s.cruise.n).toBe(35);
+        const r = { ...rec('20261207_KLKR-KLKR.csv'), ...s, size: 1000, modified: 1, error: null };
+        const { list } = makeList();
+        list.render([entry(r.name)], [r], MI, []);
+        expect(StubChart.instances.at(-1).data.datasets[0].data).toEqual([{ x: T0, y: 350 }]);
     });
 
     it('a scatter of meanDiff on cruise sums, one dataset per cylinder; short cruise left out', () => {

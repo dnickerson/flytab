@@ -177,6 +177,61 @@ describe('sync', () => {
     });
 });
 
+describe('_valid and series.limits (ruling R16)', () => {
+    async function one() {
+        const [r] = await new FlightNormalCache(store, fakeFetch({ [nm(1)]: csv(1) })).sync([entry(nm(1))], {});
+        return r;
+    }
+    it('FEATURE_VERSION is 2, so every record cached before R16 is re-read', async () => {
+        expect(FN.FEATURE_VERSION).toBe(2);
+        const r = await one();
+        expect(FlightNormalCache._valid(r)).toBe(true);
+        expect(FlightNormalCache._valid({ ...r, version: 1 })).toBe(false);
+    });
+    it('a record carries its row step; a missing or out-of-range one is invalid', async () => {
+        const r = await one();
+        expect(r.rowStepMs).toBe(1000);
+        expect(FlightNormalCache._valid({ ...r, rowStepMs: undefined })).toBe(false);
+        expect(FlightNormalCache._valid({ ...r, rowStepMs: 500 })).toBe(false);
+        expect(FlightNormalCache._valid({ ...r, rowStepMs: NaN })).toBe(false);
+    });
+    it('a fresh record carries a limits series that survives the IndexedDB round trip', async () => {
+        await one();
+        const [r] = await store.getAll();
+        const L = r.series.limits;
+        expect(L.t.length).toBeGreaterThan(10);
+        expect(Object.prototype.toString.call(L.t)).toBe('[object Float64Array]');
+        for (const k of ['cht', 'egt', 'oilT', 'oilP']) expect(Object.prototype.toString.call(L[k])).toBe('[object Float32Array]');
+        expect(FlightNormalCache._valid(r)).toBe(true);
+    });
+    it('a missing, mis-sized, mis-typed or infinite limits series is invalid; NaN values are fine', async () => {
+        const r = await one();
+        const L = r.series.limits;
+        const withL = (lim) => ({ ...r, series: { ...r.series, limits: lim } });
+        expect(FlightNormalCache._valid(withL(undefined))).toBe(false);
+        expect(FlightNormalCache._valid(withL({ ...L, cht: new Float32Array(L.cht.length - 1) }))).toBe(false);
+        expect(FlightNormalCache._valid(withL({ ...L, egt: new Float32Array(L.egt.length + 4) }))).toBe(false);
+        expect(FlightNormalCache._valid(withL({ ...L, oilT: new Float32Array(L.t.length + 1) }))).toBe(false);
+        expect(FlightNormalCache._valid(withL({ ...L, oilP: Float64Array.from(L.oilP) }))).toBe(false);
+        expect(FlightNormalCache._valid(withL({ ...L, t: Float32Array.from(L.t) }))).toBe(false);
+        const inf = Float32Array.from(L.cht); inf[3] = Infinity;
+        expect(FlightNormalCache._valid(withL({ ...L, cht: inf }))).toBe(false);
+        const badT = Float64Array.from(L.t); badT[0] = NaN;
+        expect(FlightNormalCache._valid(withL({ ...L, t: badT }))).toBe(false);
+        const nan = Float32Array.from(L.egt); nan[0] = NaN;
+        expect(FlightNormalCache._valid(withL({ ...L, egt: nan }))).toBe(true);
+    });
+    it('a record whose limits series is broken is re-read on the next sync', async () => {
+        const r = await one();
+        r.series.limits = { ...r.series.limits, cht: new Float32Array(1) };
+        await store.put(r);
+        const f = fakeFetch({ [nm(1)]: csv(1) });
+        const [again] = await new FlightNormalCache(store, f).sync([entry(nm(1))], {});
+        expect(f.calls).toEqual([nm(1)]);
+        expect(again.series.limits.cht.length).toBe(again.series.limits.t.length * 4);
+    });
+});
+
 describe('dedupe', () => {
     const rec = (name, size, firstMs, lastMs, extra = {}) => ({ name, size, firstMs, lastMs, error: null, ...extra });
     it('keeps the route-named twin and hides the HHMMZ twin', () => {

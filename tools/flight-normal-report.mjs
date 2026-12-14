@@ -2,7 +2,8 @@
 /**
  * All-recordings report for the Flight Data "normal" and attention marks.
  *   node tools/flight-normal-report.mjs <dir of recording CSVs> [out.md]
- * Prints the report and writes it as Markdown to reports/flight-marks-<date>.md (untracked).
+ * Prints the report and writes it as Markdown to reports/flight-marks-<date>.md (git-ignored:
+ * it lists real flights, which stay local, ruling R17).
  * Reads local files only; nothing is sent anywhere.
  */
 import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from 'fs';
@@ -34,7 +35,10 @@ for (const name of readdirSync(dir).filter((n) => n.endsWith('.csv')).sort()) {
     infos.push({ name, size: statSync(path).size, firstMs: sum.firstMs, lastMs: sum.lastMs, error: null, sum });
 }
 const uniq = FlightNormalCache.dedupe(infos).keep;
-const fl = uniq.filter((f) => f.sum.airborne && f.sum.sums.n > 0);
+// the fit uses airborne flights with fit rows; marks are counted on every airborne flight, as the
+// app's recount does (limit marks need no fit rows, ruling R16)
+const air = uniq.filter((f) => f.sum.airborne);
+const fl = air.filter((f) => f.sum.sums.n > 0);
 
 let sumsAll = FlightNormal.emptySums();
 for (const f of fl) sumsAll = FlightNormal.addSums(sumsAll, f.sum.sums);
@@ -43,7 +47,7 @@ if (!model) { console.error('not enough airborne data to fit'); process.exit(1);
 model.sd60 = FlightNormal.spread60(model, fl.map((f) => f.sum.series));
 const limits = EngineLimits.DEFAULTS;
 
-const rows = fl.map((f) => {
+const rows = air.map((f) => {
     const marks = FlightAttention.marks(model, f.sum.series, limits);
     const diff = FlightNormal.meanDiff(model, f.sum.cruise);
     const m = NAMED.exec(f.name);
@@ -55,7 +59,7 @@ const counts = rows.map((r) => r.marks.length).sort((a, b) => a - b);
 const median = counts.length ? (counts[(counts.length - 1) >> 1] + counts[counts.length >> 1]) / 2 : 0;
 const L = [];
 L.push(`# Flight marks report ${new Date().toISOString().slice(0, 10)}`, '');
-L.push(`- Recordings read: ${infos.length}; unique after dedupe: ${uniq.length}; airborne with fit rows: ${fl.length}`);
+L.push(`- Recordings read: ${infos.length}; unique after dedupe: ${uniq.length}; airborne: ${air.length}; airborne with fit rows: ${fl.length}`);
 if (skipped.length) L.push(`- Unreadable (skipped): ${skipped.length} (${skipped.join('; ')})`);
 L.push(`- Model rows (n): ${model.n}`, '');
 L.push('## Spread per output (deg F)', '', '| output | sd | sd60 |', '|---|---|---|');
@@ -69,8 +73,9 @@ L.push('## The 10 flights with the most marks', '');
 });
 L.push('', '## Every flight', '');
 for (const r of rows) {
-    L.push(`### ${r.date} ${r.route || r.f.name}`, '',
-        `Cruise mean difference from normal: ${FlightNormal.OUTPUTS.map((o, k) => `${o} ${num(r.diff[k])}`).join(', ')}`,
+    L.push(`### ${r.date} ${r.route || r.f.name}`, '');
+    if (!r.f.sum.sums.n) L.push('No fit rows (limit marks only).', '');
+    L.push(`Cruise mean difference from normal: ${FlightNormal.OUTPUTS.map((o, k) => `${o} ${num(r.diff[k])}`).join(', ')}`,
         '', `Marks: ${r.marks.length}`, '');
     for (const m of r.marks) L.push(`- ${hhmm(m.startMs)}–${hhmm(m.endMs)}Z ${m.text}`);
     if (r.marks.length) L.push('');

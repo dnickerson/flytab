@@ -58,7 +58,11 @@ class FlightAttention {
         out.push(m);
     }
 
-    /** Marks for one series (model may be null: limit marks only), sorted by startMs. */
+    /**
+     * Marks for one series (model may be null: limit marks only), sorted by startMs. Off-normal
+     * and pull marks read the reduced series (qualifying rows); limit marks read series.limits,
+     * every airborne row at power (ruling R16). limits are the EngineLimits values.
+     */
     static marks(model, series, limits) {
         const NT = 16, NO = 8;
         const t = series.t, n = t.length;
@@ -94,13 +98,16 @@ class FlightAttention {
                 for (const s of FlightAttention._spans(t, (i) => isPull(i))) FlightAttention._push(out, t, s, 'pull', name, null, pk, isPull);
             }
         }
-        if (limits) FlightAttention._limitMarks(out, series, limits);
+        if (limits && series.limits) FlightAttention._limitMarks(out, series.limits, limits);
         return out.sort((a, b) => a.startMs - b.startMs);
     }
 
-    /** Limit marks; levels come from EngineLimits (the ENG page's own rules), judged on 60 s means. */
-    static _limitMarks(out, series, L) {
-        const t = series.t, n = series.t.length, NO = 8;
+    /**
+     * Limit marks from a limits series ({ t, cht (m x 4), egt (m x 4), oilT, oilP }); levels come
+     * from EngineLimits (the ENG page's own rules), judged on 60 s means.
+     */
+    static _limitMarks(out, lim, L) {
+        const t = lim.t, n = lim.t.length;
         const col = (get) => { const v = new Float64Array(n); for (let i = 0; i < n; i++) v[i] = get(i); return v; };
         const high = (name, vals, levelFn) => {
             const lvl = (i) => { const l = levelFn(vals[i], L); return l === 'normal' ? null : l; };
@@ -112,12 +119,13 @@ class FlightAttention {
             };
             FlightAttention._levelRuns(out, t, name, lvl, peak);
         };
-        for (let k = 0; k < NO; k++) {
-            high(FlightAttention.OUTPUTS[k], col((i) => series.ybar[i * NO + k]),
+        for (let k = 0; k < 8; k++) {
+            const arr = k < 4 ? lim.cht : lim.egt, c = k % 4;
+            high(FlightAttention.OUTPUTS[k], col((i) => arr[i * 4 + c]),
                 k < 4 ? EngineLimits.chtLevel : EngineLimits.egtLevel);
         }
-        high('Oil temp', col((i) => series.oilT[i]), EngineLimits.oilTempLevel);
-        const p = col((i) => series.oilP[i]);
+        high('Oil temp', col((i) => lim.oilT[i]), EngineLimits.oilTempLevel);
+        const p = col((i) => lim.oilP[i]);
         const lvl = (i) => { const l = EngineLimits.oilPressLevel(p[i], L); return l === 'normal' ? null : l; };
         // peak: the passing reading farthest outside its own limit (lowest if low, highest if high)
         const peak = (s) => {

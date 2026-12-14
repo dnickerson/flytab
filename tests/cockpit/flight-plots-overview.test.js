@@ -1,7 +1,8 @@
 /**
  * Flight Data, one flight: the overview strip (web/cockpit/flight-plots-overview.js) and the
  * plot view's title bar (web/cockpit/flight-plots.js). Built to the approved mockup
- * docs/superpowers/specs/assets/2026-12-13-flight-data/flight.png (Task 9).
+ * docs/superpowers/specs/assets/2026-12-13-flight-data/flight.png (Task 9; local only, git-ignored,
+ * ruling R17: nothing here reads it, so the tests run without it).
  * jsdom has no canvas: drawing goes to a recording stub context, and the strip's width is
  * given by stubbing clientWidth.
  */
@@ -459,11 +460,12 @@ describe('title bar', () => {
         const sumSpy = vi.spyOn(FlightNormal, 'summarize');
         const z = (n) => new Float64Array(n);
         const sums = () => ({ n: 1, xtx: z(256), xty: z(128), sx: z(16), sy: z(8), syy: z(8) });
-        const series = { t: new Float64Array([1]), xbar: new Float32Array(16), ybar: new Float32Array(8), oilT: new Float32Array(1), oilP: new Float32Array(1) };
+        const series = { t: new Float64Array([1]), xbar: new Float32Array(16), ybar: new Float32Array(8), oilT: new Float32Array(1), oilP: new Float32Array(1),
+            limits: { t: new Float64Array([1]), cht: new Float32Array(4), egt: new Float32Array(4), oilT: new Float32Array(1), oilP: new Float32Array(1) } };
         const model = { id: 'm1', B: [] };
         await fp.show(); await flush();
         fp._records = [{ name: '20261022_KLKR-KORL.csv', size: list[0].size_bytes, version: FlightNormal.FEATURE_VERSION,
-            error: null, sums: sums(), cruise: sums(), series }];
+            error: null, rowStepMs: 1000, sums: sums(), cruise: sums(), series }];
         fp._model = model;
         fp._modelInfo = { model, airborne: 12, reason: null };
         await fp.open('20261022_KLKR-KORL.csv');

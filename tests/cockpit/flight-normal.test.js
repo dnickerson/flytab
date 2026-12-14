@@ -206,7 +206,7 @@ describe('rows', () => {
     it('exposes the pinned constants', () => {
         expect(N.INPUTS).toEqual(['MP', 'RPM', 'Fuel Flow', 'altitude_ft', 'Carb Temp', 'speed_kts']);
         expect(N.OUTPUTS).toEqual(['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4']);
-        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([16, 8, 1]);
+        expect([N.N_TERMS, N.N_OUT, N.FEATURE_VERSION]).toEqual([16, 8, 2]);   // 2 since ruling R16 (series.limits)
     });
     it('qualifying needs speed > 70 and RPM > 1800, after a 300 s warm-up', () => {
         const n = 400;

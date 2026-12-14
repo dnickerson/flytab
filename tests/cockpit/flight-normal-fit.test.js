@@ -398,6 +398,82 @@ describe('summarize', () => {
         expect(s.series.t.length).toBe(0);
     });
 
+    it('a ground-only file has empty limits series of the right types (ruling R16)', () => {
+        const L = N.summarize(make(600, { 'speed_kts': (i) => (i === 300 ? 40 : 10) })).series.limits;
+        expect(L.t).toBeInstanceOf(Float64Array);
+        for (const k of ['cht', 'egt', 'oilT', 'oilP']) {
+            expect(L[k]).toBeInstanceOf(Float32Array);
+            expect(L[k].length).toBe(0);
+        }
+        expect(L.t.length).toBe(0);
+    });
+
+    it('limits series: rows at speed > 70 and RPM > 1800, 10 s apart, each reading its own 60 s mean (ruling R16)', () => {
+        // speed 60 for rows 200-399, RPM 1700 for rows 600-799; CHT 2 0 (dead) from row 900 on
+        const data = make(1200, {
+            'speed_kts': (i) => (i >= 200 && i < 400 ? 60 : 125 + 15 * Math.sin(i / 71)),
+            'RPM': (i) => (i >= 600 && i < 800 ? 1700 : 2350 + 80 * Math.sin(i / 53)),
+            'CHT 2': (i) => (i >= 900 ? 0 : 340),
+        });
+        data.times = data.times.map((t, i) => T0 + i * 1500 + (i % 3) * 300);
+        const L = N.summarize(data).series.limits;
+        const times = data.times, half = F.halfWindowCount(F.rowStepMs(times), 60000);
+        const sp = data.columns['speed_kts'], rpm = data.columns['RPM'];
+        const kept = [];
+        let last = -Infinity;
+        for (let i = 0; i < times.length; i++) {
+            if (!(sp[i] > 70 && rpm[i] > 1800) || times[i] < last + 10000) continue;
+            kept.push(i); last = times[i];
+        }
+        expect(L.t.length).toBe(kept.length);
+        expect(L.cht.length).toBe(kept.length * 4);
+        expect(L.egt.length).toBe(kept.length * 4);
+        expect(L.oilT.length).toBe(kept.length);
+        expect(L.oilP.length).toBe(kept.length);
+        const nz = (c) => Float64Array.from(c, (v) => (v === 0 ? NaN : v));
+        const cht2 = F.trailingMean(times, nz(data.columns['CHT 2']), 60000, half);
+        const egt4 = F.trailingMean(times, nz(data.columns['EGT 4']), 60000, half);
+        const oilP = F.trailingMean(times, data.columns['Oil Pressure'], 60000, half);
+        kept.forEach((i, k) => {
+            expect(L.t[k]).toBe(times[i]);
+            expect(sp[i] > 70 && rpm[i] > 1800).toBe(true);
+            expect(L.cht[k * 4 + 1]).toEqual(Math.fround(cht2[i]));
+            expect(L.egt[k * 4 + 3]).toEqual(Math.fround(egt4[i]));
+            expect(L.oilP[k]).toEqual(Math.fround(oilP[i]));
+        });
+        // no row from the 60 kt or the 1700 RPM stretch
+        for (const t of L.t) {
+            const i = times.indexOf(t);
+            expect(i >= 200 && i < 400).toBe(false);
+            expect(i >= 600 && i < 800).toBe(false);
+        }
+        // the dead CHT 2 goes NaN once its window holds too few non-zero readings
+        expect(Number.isNaN(L.cht[(kept.length - 1) * 4 + 1])).toBe(true);
+        expect(Number.isFinite(L.cht[(kept.length - 1) * 4 + 0])).toBe(true);
+    });
+
+    it('limits series ignores MP, fuel flow, altitude and carb temp (ruling R16)', () => {
+        const full = N.summarize(make(900)).series.limits;
+        for (const [over, omit] of [[{}, ['Carb Temp']], [{ 'Fuel Flow': () => 0 }, []], [{}, ['MP']], [{ 'MP': () => 0 }, []], [{}, ['altitude_ft']]]) {
+            const s = N.summarize(make(900, over, omit));
+            expect(s.sums.n).toBe(0);
+            const L = s.series.limits;
+            expect(L.t.length).toBeGreaterThan(50);
+            expect([...L.t]).toEqual([...full.t]);
+            expect([...L.cht]).toEqual([...full.cht]);
+            expect([...L.egt]).toEqual([...full.egt]);
+        }
+    });
+
+    it('limits series masks GPS-glitch rows (their speed is not a reading)', () => {
+        // speed 60 throughout except a 5 s burst reading 150 kt; altitude 5000
+        const over = { 'speed_kts': (i) => (i >= 400 && i < 405 ? 150 : 60), 'altitude_ft': () => 5000 };
+        const plain = N.summarize(make(900, over)).series.limits;
+        expect(plain.t.length).toBe(1);                       // control: without the glitch the burst counts
+        const glitch = N.summarize(make(900, { ...over, 'altitude_ft': (i) => (i >= 400 && i < 405 ? 9000 : 5000) })).series.limits;
+        expect(glitch.t.length).toBe(0);
+    });
+
     it('missing oil columns give NaN oil means', () => {
         const s = N.summarize(make(600, {}, ['Oil Temp', 'Oil Pressure']));
         expect(s.series.t.length).toBeGreaterThan(0);

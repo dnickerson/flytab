@@ -9,7 +9,8 @@ class FlightNormal {
     static OUTPUTS = ['CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4'];
     static N_TERMS = 16;
     static N_OUT = 8;
-    static FEATURE_VERSION = 1;
+    /** 2: series.limits added (ruling R16); a bump deletes every cached record, so each is re-read once. */
+    static FEATURE_VERSION = 2;
     /**
      * Each input is centred on a fixed cruise reference and scaled, after averaging:
      * (mean - REF) / SCALE. A fixed offset and scale never change a prediction, only the
@@ -81,7 +82,8 @@ class FlightNormal {
      * MP, fuel flow, speed; 10-15 = squares of terms 1-6; each mean centred and scaled by
      * REF / SCALE. Y is raw (deg F). q[i] = 1 for a
      * qualifying row (speed > 70, RPM > 1800, all features finite, all outputs finite and
-     * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. A missing column is NaN,
+     * non-zero); cruise[i] = 1 for a qualifying row in steady cruise. spd is the glitch-masked
+     * speed and rpm the raw RPM, per row (for the limits series). A missing column is NaN,
      * so no row qualifies. MP and fuel flow 0 are missing; in GPS-glitch rows altitude and speed
      * are missing (for the means, the speed tests and maxSpeed).
      */
@@ -156,6 +158,7 @@ class FlightNormal {
         return {
             n, t: Float64Array.from(times), X, Y, q, cruise, maxSpeed,
             oilT: Float64Array.from(get('Oil Temp')), oilP: Float64Array.from(get('Oil Pressure')),
+            spd, rpm,
         };
     }
 
@@ -354,9 +357,14 @@ class FlightNormal {
 
     /**
      * One recording reduced for the cache: time span, max speed, airborne (max speed >= 60),
+     * the row step (FlightPlotsData.rowStepMs, so a count of rows can be read as time),
      * sums over qualifying rows and over cruise rows, and a series of 60 s window means at
      * qualifying rows at least 10 s apart (with 60 s means of oil temp and pressure).
-     * A ground-only recording gets empty sums and an empty series.
+     * series.limits (ruling R16) is for limit marks: rows at glitch-masked speed > 70 kt and
+     * RPM > 1800, at least 10 s apart, each value the 60 s trailing mean of that reading's own
+     * valid values (finite; CHT and EGT also non-zero), NaN under half a window of them. It needs
+     * no MP, fuel flow, altitude or carb temp, so a dropout there never hides an exceedance.
+     * A ground-only recording gets empty sums and an empty series (limits included).
      */
     static summarize(data) {
         const NT = FlightNormal.N_TERMS, NO = FlightNormal.N_OUT;
@@ -366,10 +374,10 @@ class FlightNormal {
         const result = {
             firstMs: times.length ? times[0] : NaN,
             lastMs: times.length ? times[times.length - 1] : NaN,
-            maxSpeed: rows.maxSpeed, airborne,
+            maxSpeed: rows.maxSpeed, airborne, rowStepMs: FlightPlotsData.rowStepMs(times),
             sums: FlightNormal.emptySums(), cruise: FlightNormal.emptySums(),
             series: { t: new Float64Array(0), xbar: new Float32Array(0), ybar: new Float32Array(0),
-                oilT: new Float32Array(0), oilP: new Float32Array(0) },
+                oilT: new Float32Array(0), oilP: new Float32Array(0), limits: FlightNormal._emptyLimits() },
         };
         if (!airborne) return result;
         result.sums = FlightNormal.sumsOf(rows, rows.q);
@@ -400,8 +408,50 @@ class FlightNormal {
             ser.oilT[k] = oilT[i];
             ser.oilP[k] = oilP[i];
         });
+        ser.limits = FlightNormal._limitsSeries(data, rows, half60, oilT, oilP);
         result.series = ser;
         return result;
+    }
+
+    static _emptyLimits() {
+        return { t: new Float64Array(0), cht: new Float32Array(0), egt: new Float32Array(0),
+            oilT: new Float32Array(0), oilP: new Float32Array(0) };
+    }
+
+    /** series.limits for summarize (ruling R16); oilT / oilP are the 60 s oil means already computed. */
+    static _limitsSeries(data, rows, half60, oilT, oilP) {
+        const times = data.times, n = rows.n;
+        const kept = [];
+        let last = -Infinity;
+        for (let i = 0; i < n; i++) {
+            if (!(rows.spd[i] > 70 && rows.rpm[i] > 1800) || rows.t[i] < last + 10000) continue;
+            kept.push(i);
+            last = rows.t[i];
+        }
+        const m = kept.length;
+        const lim = { t: new Float64Array(m), cht: new Float32Array(m * 4), egt: new Float32Array(m * 4),
+            oilT: new Float32Array(m), oilP: new Float32Array(m) };
+        if (!m) return lim;
+        // a probe reads 0 when it is dead or missing: not a reading
+        const mean = (name) => {
+            const c = data.columns[name];
+            if (!c) return null;
+            const v = Float64Array.from(c, (x) => (x === 0 ? NaN : x));
+            return FlightPlotsData.trailingMean(times, v, 60000, half60);
+        };
+        for (let c = 0; c < 4; c++) {
+            const cht = mean(`CHT ${c + 1}`), egt = mean(`EGT ${c + 1}`);
+            kept.forEach((i, k) => {
+                lim.cht[k * 4 + c] = cht ? cht[i] : NaN;
+                lim.egt[k * 4 + c] = egt ? egt[i] : NaN;
+            });
+        }
+        kept.forEach((i, k) => {
+            lim.t[k] = rows.t[i];
+            lim.oilT[k] = oilT[i];
+            lim.oilP[k] = oilP[i];
+        });
+        return lim;
     }
 
     /**

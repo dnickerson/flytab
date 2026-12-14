@@ -65,7 +65,8 @@ class FlightNormalCache {
 
     /**
      * A record read back from IndexedDB is current when it has this build's FEATURE_VERSION and,
-     * unless it is a stored parse error, finite sums and cruise sums of the right array lengths.
+     * unless it is a stored parse error, finite sums and cruise sums of the right array lengths
+     * a row step in [1000, 4000] ms and a well-formed series.limits.
      */
     static _valid(rec) {
         if (!rec || rec.version !== FlightNormal.FEATURE_VERSION) return false;
@@ -80,7 +81,26 @@ class FlightNormalCache {
                 for (let i = 0; i < a.length; i++) if (!Number.isFinite(a[i])) return false;
             }
         }
-        return !!rec.series;
+        if (!(rec.rowStepMs >= 1000 && rec.rowStepMs <= 4000)) return false;
+        return !!rec.series && FlightNormalCache._validLimits(rec.series.limits);
+    }
+
+    /**
+     * series.limits (ruling R16): t a Float64Array of finite times; cht and egt Float32Array of
+     * 4 x t.length, oilT and oilP of t.length, each value finite or NaN (never infinite).
+     */
+    static _validLimits(L) {
+        if (!L) return false;
+        const tag = (a) => Object.prototype.toString.call(a);
+        if (tag(L.t) !== '[object Float64Array]') return false;
+        const m = L.t.length;
+        for (let i = 0; i < m; i++) if (!Number.isFinite(L.t[i])) return false;
+        for (const [k, len] of [['cht', 4 * m], ['egt', 4 * m], ['oilT', m], ['oilP', m]]) {
+            const a = L[k];
+            if (tag(a) !== '[object Float32Array]' || a.length !== len) return false;
+            for (let i = 0; i < len; i++) if (a[i] === Infinity || a[i] === -Infinity) return false;
+        }
+        return true;
     }
 
     _summarise(entry, text) {
@@ -90,7 +110,7 @@ class FlightNormalCache {
             if (text.length > FlightPlotsData.MAX_BYTES) throw new Error('file too big');
             const s = FlightNormal.summarize(FlightPlotsData.parseCsv(text));
             return { ...base, firstMs: s.firstMs, lastMs: s.lastMs, maxSpeed: s.maxSpeed, airborne: s.airborne,
-                sums: s.sums, cruise: s.cruise, series: s.series, error: null };
+                rowStepMs: s.rowStepMs, sums: s.sums, cruise: s.cruise, series: s.series, error: null };
         } catch (e) {
             return { ...base, firstMs: null, lastMs: null, maxSpeed: 0, airborne: false,
                 sums: null, cruise: null, series: null, error: String((e && e.message) || e) };

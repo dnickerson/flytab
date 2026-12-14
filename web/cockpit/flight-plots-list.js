@@ -1,7 +1,8 @@
 /**
  * FlyTab — Flight Data list screen: the trend panel ("CHT in cruise, compared with normal") over a
  * sortable table of recorded flights. Built to the approved mockup
- * docs/superpowers/specs/assets/2026-12-13-flight-data/list.png.
+ * docs/superpowers/specs/assets/2026-12-13-flight-data/list.png (a local copy only: git-ignored
+ * because it holds real flight data, ruling R17).
  *
  * It only displays: the page (FlightPlots) owns the listing, the cache, the model and the
  * maintenance log, and calls render() as each stage finishes.
@@ -18,8 +19,8 @@ class FlightPlotsList {
     static WHITE = '#ffffff';
     static TICK_FONT = { family: 'Roboto', size: 12, weight: 500 };
     static LABEL_FONT = '500 12px Roboto';
-    /** Flights with fewer cruise rows than this are left out of the trend (a 1-minute floor at 1 Hz). */
-    static MIN_CRUISE_ROWS = 60;
+    /** Flights with less cruise than this are left out of the trend: cruise rows x the row step, so 0.5 Hz counts the same. */
+    static MIN_CRUISE_MS = 60000;
     /** The four cylinders of one flight sit side by side so their dots don't cover each other. */
     static OFFSETS_PX = [-6, -2, 2, 6];
     static HIT_PX = 24;
@@ -298,12 +299,12 @@ class FlightPlotsList {
         this._trendMsgEl.textContent = text;
     }
 
-    /** One point per cylinder per kept airborne flight with at least MIN_CRUISE_ROWS cruise rows. */
+    /** One point per cylinder per kept airborne flight with at least MIN_CRUISE_MS of cruise. */
     _points(model) {
         const first = FlightPlotsList.METRICS[this._metric].first;
         const pts = [];
         for (const r of FlightNormalCache.dedupe(this._records).keep) {
-            if (r.error || !r.airborne || !r.cruise || !(r.cruise.n >= FlightPlotsList.MIN_CRUISE_ROWS)
+            if (r.error || !r.airborne || !r.cruise || !(r.cruise.n * r.rowStepMs >= FlightPlotsList.MIN_CRUISE_MS)
                 || !Number.isFinite(r.firstMs)) continue;
             const d = FlightNormal.meanDiff(model, r.cruise);
             for (let c = 0; c < 4; c++) {
