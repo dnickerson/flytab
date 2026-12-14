@@ -7,9 +7,12 @@
 class FlightPlotsData {
     static MAX_BYTES = 20 * 1024 * 1024;
     /** Recordings are named YYYYMMDD_HHMMZ.csv / YYYYMMDD_ROUTE.csv; the folder also holds Engine ML
-     *  score logs (engineml_*.csv) and, from older builds, ADS-B traffic logs (*_traffic.csv). */
+     *  score logs (engineml_*.csv) and, from older builds, ADS-B traffic logs (*_traffic.csv) and
+     *  Savvy Aviation exports (*_savvy.csv, a copy of a recording in another format). A name must
+     *  pass RECORDING_RE and fail NOT_RECORDING_RE to be a recording (Dana 2026-12-14: leave the
+     *  Savvy export out). */
     static RECORDING_RE = /^\d{8}_[A-Za-z0-9_-]+\.csv$/;
-    static TRAFFIC_RE = /_traffic\.csv$/i;
+    static NOT_RECORDING_RE = /_(traffic|savvy)\.csv$/i;
     static MAX_ROWS = 100000;
     static NON_PLOTTABLE = ['Zulu_Time', 'date', 'time_z', 'Operating_Condition', 'ml_phase', 'event'];
     /**

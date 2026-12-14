@@ -60,7 +60,7 @@ class FlightPlotsList {
 
     /**
      * @param listing    [{ name, size_bytes, modified_ms }] already limited to what may be listed
-     *                   (no traffic logs, not the file being recorded); names failing RECORDING_RE
+     *                   (no traffic logs or Savvy exports, not the file being recorded); names failing RECORDING_RE
      *                   are dropped here too.
      * @param records    cache records (FlightNormalCache); [] when there is no cache yet.
      * @param modelInfo  { model, airborne, reason: 'few' | 'singular' | 'nocache' | null }, or null
@@ -69,7 +69,7 @@ class FlightPlotsList {
      */
     render(listing, records, modelInfo, maintenance) {
         this._listing = (Array.isArray(listing) ? listing : []).filter((e) => e && typeof e.name === 'string'
-            && FlightPlotsData.RECORDING_RE.test(e.name) && !FlightPlotsData.TRAFFIC_RE.test(e.name));
+            && FlightPlotsData.RECORDING_RE.test(e.name) && !FlightPlotsData.NOT_RECORDING_RE.test(e.name));
         const names = new Set(this._listing.map((e) => e.name));
         this._records = (Array.isArray(records) ? records : []).filter((r) => r && names.has(r.name));
         this._modelInfo = modelInfo || null;

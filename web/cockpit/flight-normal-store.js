@@ -131,7 +131,7 @@ class FlightNormalCache {
         const wanted = new Map();
         for (const e of listing) {
             if (!e || typeof e.name !== 'string') continue;
-            if (!FlightPlotsData.RECORDING_RE.test(e.name) || FlightPlotsData.TRAFFIC_RE.test(e.name)) continue;
+            if (!FlightPlotsData.RECORDING_RE.test(e.name) || FlightPlotsData.NOT_RECORDING_RE.test(e.name)) continue;
             if (e.name === skipName) continue;
             if (!Number.isFinite(e.size_bytes) || e.size_bytes > FlightPlotsData.MAX_BYTES) continue;
             wanted.set(e.name, e);

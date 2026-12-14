@@ -27,7 +27,8 @@ const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
 const num = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : 'n/a');
 
 const infos = [], skipped = [];
-for (const name of readdirSync(dir).filter((n) => n.endsWith('.csv')).sort()) {
+// Same files the Flight Data list reads: recordings only (no traffic logs, Savvy exports or ML logs).
+for (const name of readdirSync(dir).filter((n) => FlightPlotsData.RECORDING_RE.test(n) && !FlightPlotsData.NOT_RECORDING_RE.test(n)).sort()) {
     const path = join(dir, name);
     let data;
     try { data = FlightPlotsData.parseCsv(readFileSync(path, 'utf8')); } catch (e) { skipped.push(`${name}: ${e.message}`); continue; }

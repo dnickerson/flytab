@@ -764,6 +764,19 @@ describe('FlightPlots list pipeline', () => {
         expect(fileCalls()).not.toContain('20261208_1500Z_traffic.csv');
     });
 
+    it('a Savvy export (*_savvy.csv) is not listed, read or counted as no data', async () => {
+        files['20260427_2116Z_savvy.csv'] = '#airframe_info, log_version="1.00"\n#yyy-mm-dd, hh:mm:ss\n';
+        files['20260427_2116Z_SAVVY.csv'] = 'x';
+        list = Object.keys(files).map((n) => ({ name: n, size_bytes: files[n].length, modified_ms: 1 }));
+        fp = new FlightPlots();
+        await fp.show();
+        await waitFor(() => fp._modelInfo && !fp._syncing);
+        const rows = [...page().querySelectorAll('.fp-row')].map((r) => r.dataset.name);
+        expect(rows.some((n) => /savvy/i.test(n))).toBe(false);
+        expect(fileCalls().some((n) => /savvy/i.test(n))).toBe(false);
+        expect(page().textContent).not.toMatch(/no engine data/);
+    });
+
     it('a failed listing shows a message and never syncs', async () => {
         const spy = vi.spyOn(FlightNormalCache.prototype, 'sync');
         globalThis.fetch = vi.fn(async () => ({ ok: false, status: 500, headers: { get: () => null } }));

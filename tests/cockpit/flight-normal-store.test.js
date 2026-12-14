@@ -112,11 +112,11 @@ describe('sync', () => {
         expect((await store.getAll()).map((x) => x.name)).toEqual([nm(2)]);
     });
 
-    it('never reads or stores skipName, traffic logs, non-recordings or files over MAX_BYTES', async () => {
-        const files = { [nm(1)]: csv(1), [nm(2)]: csv(2), '20261201_KAAA_traffic.csv': 'x', 'engineml_1.csv': 'x', [nm(9)]: csv(9) };
+    it('never reads or stores skipName, traffic logs, Savvy exports, non-recordings or files over MAX_BYTES', async () => {
+        const files = { [nm(1)]: csv(1), [nm(2)]: csv(2), '20261201_KAAA_traffic.csv': 'x', '20261201_1500Z_savvy.csv': 'x', 'engineml_1.csv': 'x', [nm(9)]: csv(9) };
         const f = fakeFetch(files);
         const recs = await new FlightNormalCache(store, f).sync([
-            entry(nm(1)), entry(nm(2)), entry('20261201_KAAA_traffic.csv'), entry('engineml_1.csv'),
+            entry(nm(1)), entry(nm(2)), entry('20261201_KAAA_traffic.csv'), entry('20261201_1500Z_savvy.csv'), entry('engineml_1.csv'),
             entry(nm(9), FPD.MAX_BYTES + 1),
         ], { skipName: nm(2) });
         expect(f.calls).toEqual([nm(1)]);

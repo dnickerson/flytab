@@ -19,7 +19,7 @@ class FlightPlots {
     static NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
     /** Aliases: the patterns live on FlightPlotsData (loaded first) so FlightNormalCache shares them. */
     static RECORDING_RE = FlightPlotsData.RECORDING_RE;
-    static TRAFFIC_RE = FlightPlotsData.TRAFFIC_RE;
+    static NOT_RECORDING_RE = FlightPlotsData.NOT_RECORDING_RE;
     static GROUP_ORDER = ['Engine temps', 'Engine', 'Pressures', 'Electrical', 'Fuel', 'GPS', 'ML', 'Other'];
     static TAP_SLOP_PX = 10;
     /** Fixed y-axis width (px) on both sides of every lane, so the stacked time axes line up. */
@@ -384,11 +384,11 @@ class FlightPlots {
         return rec && rec.recording ? rec.fileName : null;
     }
 
-    /** Listing entries the list may show: recordings only, no traffic logs, not the file being recorded. */
+    /** Listing entries the list may show: recordings only, no traffic logs or Savvy exports, not the file being recorded. */
     _eligible(items) {
         const skip = this._recordingName();
         return items.filter((it) => it && typeof it.name === 'string' && FlightPlots.RECORDING_RE.test(it.name)
-            && !FlightPlots.TRAFFIC_RE.test(it.name) && it.name !== skip);
+            && !FlightPlots.NOT_RECORDING_RE.test(it.name) && it.name !== skip);
     }
 
     _maintSeed() {
