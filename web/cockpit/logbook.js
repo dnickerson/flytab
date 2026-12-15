@@ -350,6 +350,17 @@ class Logbook {
 
         this._el.appendChild(overlay);
 
+        // PLOT ENGINE DATA: only when editing an entry whose csvFilename is a plain file name
+        // (csvFilename is untrusted: built with textContent, never markup)
+        if (isEdit && typeof e.csvFilename === 'string' && /^[A-Za-z0-9_-]+\.csv$/.test(e.csvFilename)) {
+            const plotBtn = document.createElement('button');
+            plotBtn.className = 'logbook-btn logbook-form-plot';
+            plotBtn.textContent = 'PLOT ENGINE DATA';
+            const csvName = e.csvFilename;
+            wireTap(plotBtn, () => window.app?.flightPlots?.open(csvName));
+            overlay.querySelector('.lb-form-actions').appendChild(plotBtn);
+        }
+
         // Wire cancel
         const cancelBtns = overlay.querySelectorAll('.logbook-form-cancel, .logbook-form-cancel-btn');
         cancelBtns.forEach(btn => {

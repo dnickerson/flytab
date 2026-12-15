@@ -25,3 +25,9 @@ screenshots/
 .env.*.local
 .worktrees/
 .superpowers/
+
+# Real flight data stays local (Dana 2026-12-13): marks reports, parity
+# excerpts and the Flight Data mockup data. Copies: ~/flytab-private/.
+reports/
+tests/flight-normal-parity/fixtures/
+docs/superpowers/specs/assets/2026-12-13-flight-data/

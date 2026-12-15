@@ -176,5 +176,12 @@
   },
   "engine_type": "Lycoming",
   "engine_model": "O-360-A1A",
-  "synced_from_supabase_at": "2026-03-10T18:03:11.030Z"
+  "synced_from_supabase_at": "2026-03-10T18:03:11.030Z",
+  "maintenance_log": [
+    { "date": "2026-09-20", "text": "Oil change, Phillips 20W-50 + CamGuard" },
+    { "date": "2026-09-30", "text": "Late Sept: boost pump replaced; tunnel fuel-line insulation removed" },
+    { "date": "2026-11-01", "text": "Bottom plugs cleaned/regapped" },
+    { "date": "2026-11-14", "text": "Bottom plugs → NGK BR8EIX" },
+    { "date": "2026-11-29", "text": "SureFly reinstalled after bench test; plug leads cut off and re-terminated" }
+  ]
 }
