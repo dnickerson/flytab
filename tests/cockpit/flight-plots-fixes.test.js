@@ -187,6 +187,32 @@ describe('Flight Data page fixes', () => {
         ptr(c2, 'pointerup', 500, 2);
         expect(fp._range.max - fp._range.min).toBeLessThan(before);
     });
+
+    it('fingers stacked one above the other (a few px apart sideways) do not jump the zoom (PR #221 review)', async () => {
+        const rows = ['Zulu_Time,date,RPM,CHT 1,EGT 1'];
+        for (let i = 0; i < 300; i++) rows.push(new Date(at(i * 2)).toISOString().slice(11, 19) + ',2026-12-07,2400,350,1400');
+        files['long.csv'] = rows.join('\n');
+        await fp.open('long.csv');
+        const before = fp._range.max - fp._range.min;
+        fp._charts.forEach((c) => {
+            c.scales = { x: { getValueForPixel: (px) => fp._bounds.min + px * 10 } };
+            c.chartArea = { left: 0, right: 1000, top: 0, bottom: 100 };
+        });
+        const [c1, c2] = q('canvas.fp-canvas');
+        const ptr = (el, type, x, id) => {
+            const e = new Event(type, { bubbles: true });
+            Object.assign(e, { pointerId: id, clientX: x, clientY: 50 });
+            el.dispatchEvent(e);
+        };
+        ptr(c1, 'pointerdown', 400, 1);
+        ptr(c2, 'pointerdown', 401, 2);    // 1 px apart sideways
+        ptr(c2, 'pointermove', 404, 2);    // 3 px of jitter: used to zoom 4x out at once
+        const span = fp._range.max - fp._range.min;
+        expect(span / before).toBeGreaterThan(0.9);
+        expect(span / before).toBeLessThan(1.1);
+        ptr(c1, 'pointerup', 400, 1);
+        ptr(c2, 'pointerup', 404, 2);
+    });
 });
 
 describe('CSS and app wiring', () => {

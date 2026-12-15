@@ -112,6 +112,18 @@ describe('sync', () => {
         expect((await store.getAll()).map((x) => x.name)).toEqual([nm(2)]);
     });
 
+    it('an empty listing deletes nothing: TileServer answers [] when it cannot read the folder (PR #221 review)', async () => {
+        const files = { [nm(1)]: csv(1), [nm(2)]: csv(2) };
+        const cache = new FlightNormalCache(store, fakeFetch(files));
+        await cache.sync([entry(nm(1)), entry(nm(2))], {});
+        const recs = await cache.sync([], {});
+        expect(recs).toEqual([]);                                     // nothing listed, nothing returned
+        expect((await store.getAll()).map((x) => x.name).sort()).toEqual([nm(1), nm(2)]);   // but kept
+        // A readable folder that lists only non-recordings is believed: the records go.
+        await cache.sync([entry('20261207_1500Z_traffic.csv')], {});
+        expect(await store.getAll()).toEqual([]);
+    });
+
     it('never reads or stores skipName, traffic logs, Savvy exports, non-recordings or files over MAX_BYTES', async () => {
         const files = { [nm(1)]: csv(1), [nm(2)]: csv(2), '20261201_KAAA_traffic.csv': 'x', '20261201_1500Z_savvy.csv': 'x', 'engineml_1.csv': 'x', [nm(9)]: csv(9) };
         const f = fakeFetch(files);
@@ -393,6 +405,18 @@ describe('store', () => {
         expect(Object.prototype.toString.call(r.series.xbar)).toBe('[object Float32Array]');
         await store.delete(nm(1));
         expect(await store.getAll()).toEqual([]);
+    });
+
+    it('a transaction that never completes rejects after the timeout instead of hanging (PR #221 review)', async () => {
+        const s = new FlightNormalStore(FlightNormalStore.DB_VERSION, 50);
+        await s.open();
+        s._db.close();
+        let aborted = false;
+        s._db = { transaction: () => ({ objectStore: () => ({ getAll: () => ({}), put() {}, delete() {} }),
+            abort() { aborted = true; } }), close() {} };
+        await expect(s.getAll()).rejects.toThrow(/timed out/);
+        await expect(s.put({ name: 'x' })).rejects.toThrow(/timed out/);
+        expect(aborted).toBe(true);
     });
 
     it('open rejects when IndexedDB is unavailable', async () => {

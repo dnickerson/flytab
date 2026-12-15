@@ -9,9 +9,17 @@ class FlightNormalStore {
     static STORE = 'recordings';
     static DB_VERSION = FlightNormal.FEATURE_VERSION;
 
+    /**
+     * A transaction that has not completed after this long is aborted and rejected, so a stuck
+     * IndexedDB (CLAUDE.md "IDB transaction hang") fails the cache run instead of leaving the page
+     * on "Learning normal…" until restart. Generous: getAll of every record must never hit it.
+     */
+    static TX_TIMEOUT_MS = 30000;
+
     /** A version change (a FEATURE_VERSION bump) deletes and recreates the store. */
-    constructor(version = FlightNormalStore.DB_VERSION) {
+    constructor(version = FlightNormalStore.DB_VERSION, txTimeoutMs = FlightNormalStore.TX_TIMEOUT_MS) {
         this._version = version;
+        this._txTimeoutMs = txTimeoutMs;
         this._db = null;
     }
 
@@ -39,11 +47,17 @@ class FlightNormalStore {
     _tx(mode, fn) {
         return new Promise((resolve, reject) => {
             if (!this._db) { reject(new Error('store not open')); return; }
+            let timer = null;
+            const done = (f) => (v) => { clearTimeout(timer); f(v); };
             const tx = this._db.transaction(FlightNormalStore.STORE, mode);
             const req = fn(tx.objectStore(FlightNormalStore.STORE));
-            tx.oncomplete = () => resolve(req ? req.result : undefined);
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
-            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+            tx.oncomplete = done(() => resolve(req ? req.result : undefined));
+            tx.onerror = done(() => reject(tx.error || new Error('IndexedDB transaction failed')));
+            tx.onabort = done(() => reject(tx.error || new Error('IndexedDB transaction aborted')));
+            timer = setTimeout(() => {
+                try { tx.abort(); } catch (_) { /* already finished */ }
+                reject(new Error('IndexedDB transaction timed out'));
+            }, this._txTimeoutMs);
         });
     }
 
@@ -123,11 +137,14 @@ class FlightNormalCache {
      * recordings that are new or whose size or modified time changed, one at a time, and puts each
      * alone once summarised; deletes records of files no longer eligible. Returns all current records.
      * A fetch failure stores nothing (the file is tried again next sync). A listing that is not an
-     * array throws TypeError before anything is read or deleted (a failed listing must never
-     * empty the cache).
+     * array throws TypeError before anything is read or deleted, and an empty listing deletes
+     * nothing (a failed or unreadable listing must never empty the cache).
      */
     async sync(listing, { skipName = null, onProgress = null, isCancelled = null } = {}) {
         if (!Array.isArray(listing)) throw new TypeError('listing must be an array');
+        // TileServer answers [] both for an empty folder and for one it cannot read (storage
+        // permission revoked after a reinstall): an empty listing deletes nothing.
+        const trustAbsence = listing.length > 0;
         const wanted = new Map();
         for (const e of listing) {
             if (!e || typeof e.name !== 'string') continue;
@@ -138,7 +155,7 @@ class FlightNormalCache {
         }
         const have = new Map();
         for (const rec of await this._store.getAll()) {
-            if (!wanted.has(rec.name)) { await this._store.delete(rec.name); continue; }
+            if (!wanted.has(rec.name)) { if (trustAbsence) await this._store.delete(rec.name); continue; }
             have.set(rec.name, rec);
         }
         const todo = [];

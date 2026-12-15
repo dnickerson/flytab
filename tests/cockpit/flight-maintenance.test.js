@@ -55,6 +55,17 @@ describe('save / pure ops', () => {
         L.save(big);
         expect(JSON.parse(localStorage.getItem(L.KEY))).toHaveLength(200);
     });
+    it('at the cap the oldest entry goes, never the one just added (PR #221 review)', () => {
+        const full = Array.from({ length: 200 }, (_, i) =>
+            ({ date: `20${String(10 + Math.floor(i / 12)).padStart(2, '0')}-${String(1 + (i % 12)).padStart(2, '0')}-01`, text: 'e' + i }));
+        L.save(full);
+        const list = L.load(null);
+        L.save([...list, { date: '2027-01-05', text: 'Oil change' }]);
+        const saved = JSON.parse(localStorage.getItem(L.KEY));
+        expect(saved).toHaveLength(200);
+        expect(saved.at(-1)).toEqual({ date: '2027-01-05', text: 'Oil change' });
+        expect(saved[0].text).toBe('e1');
+    });
     it('add / update / remove return new lists', () => {
         const a = [{ date: '2026-01-01', text: 'a' }];
         const b = L.add(a, { date: '2026-01-02', text: 'b' });

@@ -33,7 +33,7 @@ class FlightMaintenanceLog {
             if (v) out.push(v);
         }
         out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.text < b.text ? -1 : a.text > b.text ? 1 : 0)));
-        return out.slice(0, FlightMaintenanceLog.MAX);
+        return out.slice(-FlightMaintenanceLog.MAX);    // over the cap the oldest go, never a new entry
     }
 
     /** Stored list; seeds from `seed` once, while the key is absent and the seed is a usable array. */

@@ -43,6 +43,7 @@ class FlightPlots {
     static FETCH_TIMEOUT_MS = 15000;
     /** IndexedDB open/delete can hang (CLAUDE.md "IDB transaction hang"): give up and run without the cache. */
     static STORE_TIMEOUT_MS = 10000;
+    static PINCH_MIN_PX = 40;                         // horizontal finger gap below this counts as this
 
     constructor() {
         this._layout = FlightPlotsData.loadLayout();   // the user's layout; what gets saved
@@ -1303,7 +1304,7 @@ class FlightPlots {
             else if (g) {
                 g.multi = true;
                 const [a, b] = [...ptrs.values()];
-                g.lastDist = Math.max(1, Math.abs(a.x - b.x));
+                g.lastDist = Math.max(FlightPlots.PINCH_MIN_PX, Math.abs(a.x - b.x));
             }
         });
         container.addEventListener('pointermove', (e) => {
@@ -1316,7 +1317,9 @@ class FlightPlots {
             const left = leftOf(g.canvas);
             if (ptrs.size >= 2) {
                 const [a, b] = [...ptrs.values()];
-                const d = Math.max(1, Math.abs(a.x - b.x));
+                // Floor the horizontal gap: fingers stacked one above the other (one on each of two
+                // lanes) would otherwise turn a few px of jitter into a several-fold zoom jump.
+                const d = Math.max(FlightPlots.PINCH_MIN_PX, Math.abs(a.x - b.x));
                 const centre = sx.getValueForPixel((a.x + b.x) / 2 - left);
                 if (g.lastDist > 0 && Number.isFinite(centre)) {
                     this._setRange(FlightPlotsData.zoom(this._range, g.lastDist / d, centre, this._bounds));
