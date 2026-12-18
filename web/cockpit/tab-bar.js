@@ -105,6 +105,7 @@ class TabBar {
         if (c.approachCharts?.closeViewer) c.approachCharts.closeViewer();
         if (c.fuelOverlay?.hide) c.fuelOverlay.hide();
         if (c.wbOverlay?.hide) c.wbOverlay.hide();
+        if (c.powerChart?.hide) c.powerChart.hide();
         if (c.planSync?.hide) c.planSync.hide();
         if (c.fisbStatus?.hide) c.fisbStatus.hide();
         c.fisbWeather?.closeAdvisoryPanel?.();
@@ -167,6 +168,10 @@ class TabBar {
             }},
             { icon: '🌧', label: 'Radar', action: () => {
                 c.radarPage?.show();
+                this._closeMoreDrawer();
+            }},
+            { icon: '🎚', label: 'Power by MP/RPM', action: () => {
+                if (c.powerChart?.show) c.powerChart.show();
                 this._closeMoreDrawer();
             }},
             { icon: '🧠', label: 'Engine ML', action: () => {
