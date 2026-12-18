@@ -52,10 +52,8 @@ C, A and D land within about 0.5 HP of the printed points.
 The chart is for **best-power mixture** ("maximum power mixture unless otherwise noted").
 Leaned to best economy or lean of peak, the same MP and RPM give less power. The page says so.
 
-Cross-check (not in the repo; the pilot's flight logs stay private): on about 24,000 cruise
-rows at 2400 RPM labelled LEAN by the Pi, chart HP ÷ logged GPH is a flat 15.4 at 2–4k, 4–6k
-and 6–8k ft (rule-of-thumb lean-of-peak value about 14.9, not verified), PEAK rows 14.1 and
-RICH rows 10.5. GPS altitude stood in for pressure altitude and ISA for OAT.
+Cross-check: the chart was compared with the pilot's own engine logs outside this repo (the
+logs and the results stay private). It is not part of the build or the tests.
 
 ## Approaches considered
 
