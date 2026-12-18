@@ -13606,13 +13606,13 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
     display: flex;
     flex-direction: column;
     gap: 12px;
-    max-width: 640px;
+    max-width: 960px;
     width: 100%;
     margin: 0 auto;
 }
 .pc-inputs {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
     gap: 12px;
 }
 .pc-field-label {
@@ -13743,7 +13743,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
     font-weight: 700;
     color: var(--text-secondary);
 }
-.pc-note[hidden] { display: none; }
+.pc-note[hidden], .pc-unit-note[hidden] { display: none; }
 .pc-note b { font-weight: 900; color: var(--text-primary); }
 
 /* ========== Vne / Va map pill + card (cockpit/vne-pill.js, cockpit/vne-panel.js) ==========

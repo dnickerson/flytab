@@ -3,7 +3,7 @@
  * Android Capacitor cockpit app. All data local. Pi for live telemetry only.
  */
 
-const FLYTAB_VERSION = 'v13.59';
+const FLYTAB_VERSION = 'v13.60';
 
 // === Diagnostic Logger (ring buffer in localStorage) ==========
 // Kept in memory and saved at most every FLUSH_MS (errors at once). Every log()
@@ -919,10 +919,11 @@ class FlyTabApp {
         if (typeof WbOverlay !== 'undefined') {
             this.wbOverlay = new WbOverlay(document.body);
         }
-        // Power by MP / RPM (MORE drawer): MP to set for a % power from PA and OAT, Lycoming
+        // Power by MP / RPM (MORE drawer): MP to set for a % power from altimeter, altitude and OAT, Lycoming
         // curve 13358. No fuel flow, no live data.
         this._guard('Power chart', () => {
-            if (typeof PowerChartPanel !== 'undefined' && typeof PowerChart !== 'undefined') {
+            if (typeof PowerChartPanel !== 'undefined' && typeof PowerChart !== 'undefined'
+                    && typeof AirspeedLimits !== 'undefined') {
                 this.powerChart = new PowerChartPanel(document.body);
             }
         });

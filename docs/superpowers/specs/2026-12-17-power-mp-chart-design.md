@@ -10,7 +10,9 @@ from fuel flow.)
 ## What
 
 A MORE drawer page, **Power by MP/RPM**, in the *In-flight* section. The pilot types
-**pressure altitude** (ft, altimeter set to 29.92) and **OAT** (°F). The page shows a table:
+the **altimeter setting** (inHg), the **altitude as indicated** (ft) and **OAT** (°F)
+(changed 2026-12-17 at the pilot's request from a pressure-altitude entry); pressure altitude
+comes from `AirspeedLimits.pressureAltitudeFt`, as on the Vne / Va card. The page shows a table:
 % power rows (75, 70, 65, 60, 55, 50) against RPM columns (2200, 2400, 2600), and each cell is
 the manifold pressure to set. A cell that can't be reached at that altitude shows FULL
 THROTTLE plus the most power available. Works fully offline: no network, no live data.
