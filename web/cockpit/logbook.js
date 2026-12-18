@@ -1202,60 +1202,21 @@ class Logbook {
         const nightLdg = recent.reduce((s, e) => s + (e.night_landings_full_stop || 0), 0);
         const totalHrs = entries.reduce((s, e) => s + (e.flight_time_hours || e.total_time || 0), 0);
 
-        // Find last BFR/IPC from local entries
+        // Find last BFR from local entries
         const lastBfr = entries.find(e => e.flight_review)?.date || null;
-        const lastIpc = entries.find(e => e.ipc)?.date || null;
 
-        // IFR currency: FAR 61.57(c) — 6 approaches + holding in preceding 6 calendar months
-        // Grace period: if not current, 6 more months to get an IPC before instrument privileges expire entirely
-        const d6m = new Date(now - 6 * 30.44 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const d12m = new Date(now - 12 * 30.44 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const recent6m = entries.filter(e => (e.date || '') >= d6m);
-        // Count approaches from approach_1 through approach_6 fields
-        // ForeFlight format: "count;type;runway;airport;comment;"
-        let approaches6m = 0;
-        let holds6m = 0;
-        for (const e of recent6m) {
-            for (let i = 1; i <= 6; i++) {
-                const val = e[`approach_${i}`];
-                if (val) {
-                    const parts = String(val).split(';');
-                    const count = parseInt(parts[0], 10);
-                    approaches6m += (isFinite(count) && count > 0) ? count : 1;
-                }
-            }
-            holds6m += (e.holds || 0);
-        }
+        // IFR currency (14 CFR 61.57(c)/(d)) by calendar months — see web/shared/ifr-currency.js
+        const today = IfrCurrency.localToday();
+        // Recorded flights are dated in UTC (createEntry): on a US evening that is already tomorrow locally.
+        const utcToday = new Date().toISOString().slice(0, 10);
+        const ifr = IfrCurrency.compute(entries, today, { latest: utcToday });
+        const lastIpc = ifr.lastIpcDate;
+        const ifrCurrent = ifr.status === 'current';
+        // An IPC that sets the currency date satisfies the approach and hold requirements too.
+        const ipcResets = ifrCurrent && ifr.limitedBy === 'ipc';
+        const recent6m = entries.filter(e => (e.date || '') >= ifr.lookbackStart);
         const actInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.actual_instrument) || 0), 0);
         const simInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.simulated_instrument) || 0), 0);
-
-        // IFR currency expiry: find the date of the 6th-most-recent approach (counting back)
-        // Then add 6 calendar months (end of that month) per FAR 61.57(c)
-        let ifrExpiryDate = null;
-        if (approaches6m >= 6 && holds6m >= 1) {
-            let apprCount = 0;
-            for (const e of entries) {  // entries already sorted newest-first
-                for (let i = 1; i <= 6; i++) {
-                    const val = e[`approach_${i}`];
-                    if (val) {
-                        const parts = String(val).split(';');
-                        const count = parseInt(parts[0], 10);
-                        apprCount += (isFinite(count) && count > 0) ? count : 1;
-                        if (apprCount >= 6 && !ifrExpiryDate) {
-                            ifrExpiryDate = this._endOfMonth6(e.date);
-                        }
-                    }
-                }
-                if (ifrExpiryDate) break;
-            }
-        }
-
-        // IPC resets currency — check if most recent IPC is within 6 months
-        const ipcResets = lastIpc && lastIpc >= d6m;
-        const ifrCurrent = ipcResets || (approaches6m >= 6 && holds6m >= 1);
-        // Grace period: not current but within 12 months — can still get IPC to regain
-        const ifrGrace = !ifrCurrent && (lastIpc ? lastIpc >= d12m : approaches6m > 0 || holds6m > 0);
-        const ifrGraceExpiry = ifrExpiryDate ? this._addMonths(ifrExpiryDate, 6) : null;
 
         let currency = null;
         // Try server for certificate/medical data
@@ -1292,14 +1253,14 @@ class Logbook {
         html += '</div>';
 
         html += '<div class="lb-currency-section">';
-        html += '<h3 class="lb-section-title">IFR Currency (6 months)</h3>';
+        html += '<h3 class="lb-section-title">IFR Currency (6 calendar months)</h3>';
         html += `<div class="lb-currency-row">
-            <span>Approaches (6mo)</span>
-            <span>${approaches6m} of 6 ${statusBadge(approaches6m >= 6 || ipcResets)}</span>
+            <span>Approaches (since ${ifr.lookbackStart})</span>
+            <span>${ifr.approachesInLookback} of 6 ${statusBadge(ifr.approachesInLookback >= 6 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
-            <span>Holds (6mo)</span>
-            <span>${holds6m} of 1 ${statusBadge(holds6m >= 1 || ipcResets)}</span>
+            <span>Holds (since ${ifr.lookbackStart})</span>
+            <span>${ifr.holdsInLookback} of 1 ${statusBadge(ifr.holdsInLookback >= 1 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
             <span>Actual Instrument (6mo)</span>
@@ -1309,16 +1270,19 @@ class Logbook {
             <span>Sim Instrument (6mo)</span>
             <span>${simInst6m.toFixed(1)}h</span>
         </div>`;
-        if (ifrCurrent && ifrExpiryDate) {
-            const daysLeft = Math.round((new Date(ifrExpiryDate) - new Date()) / (24*60*60*1000));
+        if (ifrCurrent) {
+            const daysLeft = IfrCurrency.daysBetween(today, ifr.currentThrough);
             html += `<div class="lb-currency-row">
-                <span>IFR Expires</span>
-                <span>${ifrExpiryDate} (${daysLeft}d) ${statusBadge(true)}</span>
+                <span>IFR Current Through</span>
+                <span>${ifr.currentThrough} (${daysLeft}d) ${statusBadge(true)}</span>
             </div>`;
         } else {
+            const label = ifr.status === 'grace' ? '<span class="lb-currency-grace">GRACE PERIOD</span>'
+                : ifr.status === 'lapsed' ? '<span class="lb-currency-expired">IPC REQUIRED</span>'
+                : '<span class="lb-currency-expired">NOT ESTABLISHED</span>';
             html += `<div class="lb-currency-row">
                 <span>IFR Status</span>
-                <span>${ifrGrace ? '<span class="lb-currency-grace">GRACE PERIOD</span>' : statusBadge(false)}</span>
+                <span>${label}</span>
             </div>`;
         }
         if (lastIpc) {
@@ -1326,10 +1290,13 @@ class Logbook {
                 <span>Last IPC</span><span>${lastIpc}</span>
             </div>`;
         }
-        if (!ifrCurrent && ifrGrace && ifrGraceExpiry) {
+        if (ifr.status === 'grace') {
+            html += `<div class="lb-currency-row">
+                <span>Lapsed After</span><span>${ifr.currentThrough}</span>
+            </div>`;
             html += `<div class="lb-currency-row">
                 <span>IPC Required By</span>
-                <span>${ifrGraceExpiry}</span>
+                <span>${ifr.graceThrough}</span>
             </div>`;
         }
         html += '</div>';
@@ -1407,13 +1374,6 @@ class Logbook {
     _addMonths(dateStr, months) {
         const d = new Date(dateStr + 'T00:00:00');
         d.setMonth(d.getMonth() + months);
-        return d.toISOString().slice(0, 10);
-    }
-
-    /** Add 6 calendar months and return end of that month (FAR 61.57 IFR currency rule) */
-    _endOfMonth6(dateStr) {
-        const d = new Date(dateStr + 'T00:00:00');
-        d.setMonth(d.getMonth() + 7, 0); // day 0 of month+7 = last day of month+6
         return d.toISOString().slice(0, 10);
     }
 
