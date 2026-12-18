@@ -125,9 +125,13 @@ const IfrCurrency = (() => {
     /**
      * The real start of a flight recorded on this tablet (createEntry), or null. Such a row has a Zulu
      * out time ("01:30Z") and its recording's file name (csvFilename, kept on the tablet) starts with
-     * the UTC date of the start (YYYYMMDD_...), so the two give the instant. Its date is the UTC date
-     * (stored before v13.57) or the local date (v13.57 on): a row with any other date was edited by
-     * the pilot and is not trusted to match its file. ForeFlight imports never count.
+     * the UTC date of the start (YYYYMMDD_...), so the two give the instant. ForeFlight imports never count.
+     *  - From v13.57 createEntry stores the local date and `date_basis: 'local'`: that date is the
+     *    pilot's, whatever zone the tablet is in now. It is within a day of the UTC date; a date further
+     *    off was edited and is not tied to the file.
+     *  - Before, the date was the UTC date: such a row (no marker) is accepted when its date is the
+     *    file's (as recorded) or the local date of the start in the current zone (corrected to local),
+     *    and localDate is worked out in the current zone.
      * @returns {{utc: string, localDate: string}|null}  utc: 'YYYY-MM-DDTHH:MM'
      */
     function recordedUtcStart(entry) {
@@ -143,10 +147,15 @@ const IfrCurrency = (() => {
         if (!t) return null;
         const hh = Number(t[1]), mm = Number(t[2]);
         if (hh > 23 || mm > 59) return null;
+        const pad = (n) => String(n).padStart(2, '0');
+        const utc = `${fileDate}T${pad(hh)}:${pad(mm)}`;
+        if (entry.date_basis === 'local') {
+            const off = daysBetween(fileDate, date);
+            return off !== null && Math.abs(off) <= 1 ? { utc, localDate: date } : null;
+        }
         const localDate = localToday(new Date(Date.UTC(Number(f[1]), Number(f[2]) - 1, Number(f[3]), hh, mm)));
         if (date !== fileDate && date !== localDate) return null;
-        const pad = (n) => String(n).padStart(2, '0');
-        return { utc: `${fileDate}T${pad(hh)}:${pad(mm)}`, localDate };
+        return { utc, localDate };
     }
 
     /**

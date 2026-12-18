@@ -583,6 +583,8 @@ class Logbook {
             to_airport: destIcao,
             time_out: flightDetail.startTime ? flightDetail.startTime.slice(11, 16) + 'Z' : '',
             time_in: flightDetail.endTime ? flightDetail.endTime.slice(11, 16) + 'Z' : '',
+            // `date` is the pilot's local date (IfrCurrency.recordedUtcStart); before v13.57 it was UTC.
+            date_basis: 'local',
             route: route,
             flight_time_hours: flightTimeHours,
             total_time: flightTimeHours,
@@ -872,23 +874,38 @@ class Logbook {
      * a day's entries happened to come first.
      */
     static compareNewestFirst(a, b) {
-        // An entry with no date goes by created_at's day (and its time when it has no out time), not by
-        // the whole timestamp, which would sort it above every dated entry that day.
+        return Logbook._compareSortKeys(Logbook._sortKey(a), Logbook._sortKey(b));
+    }
+
+    /** A copy of the list, newest first (compareNewestFirst), working out each entry's key once. */
+    static sortNewestFirst(list) {
+        return list.map((e, i) => ({ e, i, k: Logbook._sortKey(e) }))
+            .sort((x, y) => Logbook._compareSortKeys(x.k, y.k) || x.i - y.i)
+            .map((x) => x.e);
+    }
+
+    static _compareSortKeys(a, b) {
+        const desc = (x, y) => (x < y ? 1 : x > y ? -1 : 0);
+        return desc(a.day, b.day) || desc(a.time, b.time) || desc(a.created, b.created);
+    }
+
+    static _sortKey(e) {
+        const created = e.created_at || '';
         // A flight recorded on this tablet goes by its real start (UTC), whether its date is stored as
         // the UTC date (before v13.57) or the local one: an evening flight past 00:00Z stays above that
         // afternoon's flight. That keeps the order, and the Hobbs carried into a new entry, as before.
-        const rec = (e) => IfrCurrency.recordedUtcStart(e);
-        const day = (e) => { const r = rec(e); return r ? r.utc.slice(0, 10) : (e.date || String(e.created_at || '').slice(0, 10)); };
-        const time = (e) => {
-            const r = rec(e);
-            if (r) return r.utc.slice(11);
-            // The Out field is free text: "18:09Z", "21:26", or typed "1809".
-            const m = String(e.time_out ?? '').match(/^(\d{1,2}):?(\d{2})/)
-                || (!e.date && String(e.created_at || '').match(/T(\d{2}):(\d{2})/));
-            return m ? m[1].padStart(2, '0') + ':' + m[2] : '';
+        const r = IfrCurrency.recordedUtcStart(e);
+        if (r) return { day: r.utc.slice(0, 10), time: r.utc.slice(11), created };
+        // An entry with no date goes by created_at's day (and its time when it has no out time), not by
+        // the whole timestamp, which would sort it above every dated entry that day.
+        // The Out field is free text: "18:09Z", "21:26", or typed "1809".
+        const m = String(e.time_out ?? '').match(/^(\d{1,2}):?(\d{2})/)
+            || (!e.date && String(created).match(/T(\d{2}):(\d{2})/));
+        return {
+            day: e.date || String(created).slice(0, 10),
+            time: m ? m[1].padStart(2, '0') + ':' + m[2] : '',
+            created,
         };
-        const desc = (x, y) => (x < y ? 1 : x > y ? -1 : 0);
-        return desc(day(a), day(b)) || desc(time(a), time(b)) || desc(a.created_at || '', b.created_at || '');
     }
 
     async getEntries({ limit = 0, includeTombstones = false } = {}) {
@@ -898,9 +915,8 @@ class Logbook {
                 const tx = db.transaction(Logbook.IDB_STORE, 'readonly');
                 const req = tx.objectStore(Logbook.IDB_STORE).getAll();
                 req.onsuccess = () => {
-                    let entries = (req.result || [])
-                        .filter(e => includeTombstones || !e.deleted_at)
-                        .sort(Logbook.compareNewestFirst);
+                    let entries = Logbook.sortNewestFirst((req.result || [])
+                        .filter(e => includeTombstones || !e.deleted_at));
                     if (limit > 0) entries = entries.slice(0, limit);
                     db.close();
                     resolve(entries);

@@ -49,6 +49,7 @@ describe('createEntry stores the local date of the start', () => {
         expect(entry.time_out).toBe('01:30Z');
         expect(entry.time_in).toBe('02:30Z');
         expect(entry.csvFilename).toBe('20250201_KAAA-KBBB.csv');
+        expect(entry.date_basis).toBe('local');   // marks the date as local, whatever the zone later
     });
     it('also when dep/dest come from the file name (its date is UTC)', async () => {
         process.env.TZ = 'America/Chicago';
@@ -78,8 +79,8 @@ describe('createEntry stores the local date of the start', () => {
 
 describe('newest-first order goes by the real start of a recorded flight', () => {
     // 2 pm and 7:30 pm Central on Jan 31, stored the new way (local date).
-    const afternoon = { id: 'afternoon', date: '2025-01-31', time_out: '20:00Z', csvFilename: '20250131_KAAA-KBBB.csv', hobbs_end: 101.0 };
-    const evening = { id: 'evening', date: '2025-01-31', time_out: '01:30Z', csvFilename: '20250201_KBBB-KAAA.csv', hobbs_end: 102.5 };
+    const afternoon = { id: 'afternoon', date: '2025-01-31', time_out: '20:00Z', csvFilename: '20250131_KAAA-KBBB.csv', date_basis: 'local', hobbs_end: 101.0 };
+    const evening = { id: 'evening', date: '2025-01-31', time_out: '01:30Z', csvFilename: '20250201_KBBB-KAAA.csv', date_basis: 'local', hobbs_end: 102.5 };
     const ids = (list) => [...list].sort(Logbook.compareNewestFirst).map((x) => x.id);
 
     it('an evening flight past 00:00Z sorts above an afternoon flight the same local day', () => {
@@ -98,6 +99,25 @@ describe('newest-first order goes by the real start of a recorded flight', () =>
         const moved = { ...evening, id: 'moved', date: '2025-01-20' };   // neither the UTC nor the local date
         expect(ids([moved, afternoon])).toEqual(['afternoon', 'moved']);
     });
+    it('the order does not change when the tablet moves east (recorded in Los Angeles, viewed in New York)', () => {
+        // 08:00 PST and 21:30 PST on Jan 31: 16:00Z, and 05:30Z on Feb 1. In New York the night flight's
+        // start is already Feb 1, but its stored (local) date is still Jan 31.
+        const morning = { id: 'morning', date: '2025-01-31', time_out: '16:00Z', csvFilename: '20250131_KAAA-KBBB.csv', date_basis: 'local', hobbs_end: 100 };
+        const night = { id: 'night', date: '2025-01-31', time_out: '05:30Z', csvFilename: '20250201_KBBB-KAAA.csv', date_basis: 'local', hobbs_end: 102 };
+        process.env.TZ = 'America/Los_Angeles';
+        expect(ids([morning, night])).toEqual(['night', 'morning']);
+        process.env.TZ = 'America/New_York';
+        expect(ids([morning, night])).toEqual(['night', 'morning']);
+    });
+    it('sortNewestFirst works out each row\'s key once', () => {
+        process.env.TZ = 'America/Chicago';
+        const rows = Array.from({ length: 50 }, (_, i) => ({ ...afternoon, id: `r${i}`, time_out: `${String(10 + (i % 10)).padStart(2, '0')}:${String(i).padStart(2, '0')}Z` }));
+        const spy = vi.spyOn(IfrCurrency, 'recordedUtcStart');
+        const out = Logbook.sortNewestFirst(rows);
+        expect(spy).toHaveBeenCalledTimes(50);
+        spy.mockRestore();
+        expect(out.map((x) => x.id)).toEqual([...rows].sort(Logbook.compareNewestFirst).map((x) => x.id));
+    });
     it('a new entry carries Hobbs from the evening flight, not the afternoon one', async () => {
         process.env.TZ = 'America/Chicago';
         const lb = Object.create(Logbook.prototype);
@@ -110,12 +130,31 @@ describe('newest-first order goes by the real start of a recorded flight', () =>
     });
 });
 
+describe('a row stored with the local date keeps it in another time zone', () => {
+    it('recorded 00:30 EDT Aug 1 (04:30Z, same date in UTC), viewed in Los Angeles: still Aug 1', () => {
+        const row = { date: '2025-08-01', time_out: '04:30Z', csvFilename: '20250801_KAAA-KBBB.csv', date_basis: 'local' };
+        process.env.TZ = 'America/Los_Angeles';
+        expect(IfrCurrency.localFlightDate(row)).toBe('2025-08-01');
+        expect(IfrCurrency.recordedUtcStart(row).utc).toBe('2025-08-01T04:30');
+    });
+    it('a local date more than a day from the file\'s UTC date was edited: not tied to the file', () => {
+        process.env.TZ = 'America/Chicago';
+        const row = { date: '2025-01-20', time_out: '01:30Z', csvFilename: '20250201_KAAA-KBBB.csv', date_basis: 'local' };
+        expect(IfrCurrency.recordedUtcStart(row)).toBe(null);
+        expect(IfrCurrency.localFlightDate(row)).toBe('2025-01-20');
+    });
+    it('a row stored the old way (no marker) is still converted in the current zone', () => {
+        process.env.TZ = 'America/Chicago';
+        expect(IfrCurrency.localFlightDate({ date: '2025-02-01', time_out: '01:00Z', csvFilename: '20250201_0100Z.csv' })).toBe('2025-01-31');
+    });
+});
+
 describe('days since the last flight counts local days', () => {
     it('an evening flight is 0 days ago that evening, stored either way', () => {
         process.env.TZ = 'America/Chicago';
         const now = Date.parse('2026-11-07T01:00:00Z');   // 7 pm CST Nov 6
         const d = (entries) => StickyValveMonitor.daysSinceLastFlight(entries, 'N00000', now, IfrCurrency.localFlightDate);
-        expect(d([{ aircraft_tail: 'N00000', date: '2026-11-06', time_out: '00:30Z', csvFilename: '20261107_KAAA-KBBB.csv' }])).toBe(0);
+        expect(d([{ aircraft_tail: 'N00000', date: '2026-11-06', time_out: '00:30Z', csvFilename: '20261107_KAAA-KBBB.csv', date_basis: 'local' }])).toBe(0);
         expect(d([{ aircraft_tail: 'N00000', date: '2026-11-07', time_out: '00:30Z', csvFilename: '20261107_KAAA-KBBB.csv' }])).toBe(0);
         expect(d([{ aircraft_tail: 'N00000', date: '2026-11-05' }])).toBe(1);
     });
