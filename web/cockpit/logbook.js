@@ -1202,8 +1202,10 @@ class Logbook {
         const nightLdg = recent.reduce((s, e) => s + (e.night_landings_full_stop || 0), 0);
         const totalHrs = entries.reduce((s, e) => s + (e.flight_time_hours || e.total_time || 0), 0);
 
-        // Find last BFR from local entries
-        const lastBfr = entries.find(e => e.flight_review)?.date || null;
+        // Last flight review: the newest entry whose flight_review is really set (ForeFlight imports carry
+        // "FALSE") and whose date can be read; an undated or malformed row does not hide an older review.
+        const bfrEntry = entries.find(e => IfrCurrency.isFlagSet(e.flight_review) && IfrCurrency.monthIndex(e.date) !== null);
+        const lastBfr = bfrEntry ? String(bfrEntry.date).slice(0, 10) : null;
 
         // IFR currency (14 CFR 61.57(c)/(d)) by calendar months — see web/shared/ifr-currency.js
         const today = IfrCurrency.localToday();

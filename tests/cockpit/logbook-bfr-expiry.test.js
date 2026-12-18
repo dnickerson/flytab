@@ -66,6 +66,26 @@ describe('Logbook currency tab — Flight Review expiry', () => {
         const s = await flightReview([bfr('2023-05-04'), bfr('2025-01-15')], '2026-12-17');
         expect(s).toContain('Last BFR|2025-01-15');
     });
+    it('a flight_review of FALSE, 0 or no is not a review (ForeFlight imports carry FALSE)', async () => {
+        for (const v of ['FALSE', 'false', '0', ' no ', false]) {
+            const s = await flightReview([bfr('2025-01-15'), { date: '2026-05-01', flight_review: v }], '2026-12-17');
+            expect(s).toContain('Last BFR|2025-01-15 |CURRENT');
+            expect(s).toContain('BFR Expires|2027-01-31');
+        }
+        const none = await flightReview([{ date: '2026-05-01', flight_review: 'FALSE' }], '2026-12-17');
+        expect(none).toContain('Last BFR|None');
+    });
+    it('free-text and boolean review flags count', async () => {
+        expect(await flightReview([{ date: '2025-01-15', flight_review: 'BFR w/ CFI' }], '2026-12-17')).toContain('BFR Expires|2027-01-31');
+        expect(await flightReview([{ date: '2025-01-15', flight_review: true }], '2026-12-17')).toContain('BFR Expires|2027-01-31');
+    });
+    it('a flagged row without a readable date does not hide an older review', async () => {
+        for (const date of ['', null, undefined, 'garbage']) {
+            const s = await flightReview([bfr('2025-01-15'), { date, flight_review: 'TRUE', created_at: '2026-06-01T10:00:00Z' }], '2026-12-17');
+            expect(s).toContain('Last BFR|2025-01-15 |CURRENT');
+            expect(s).toContain('BFR Expires|2027-01-31');
+        }
+    });
     it('no review: None, and no expiry row', async () => {
         const s = await flightReview([{ date: '2026-12-01' }], '2026-12-17');
         expect(s).toContain('Last BFR|None');
