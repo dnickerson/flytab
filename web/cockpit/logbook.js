@@ -1233,8 +1233,11 @@ class Logbook {
             }
         } catch { /* offline — use local only */ }
 
-        const bfrExpiry = lastBfr ? this._addMonths(lastBfr, 24) : null;
-        const bfrCurrent = bfrExpiry ? new Date(bfrExpiry) > new Date() : false;
+        // 14 CFR 61.56(c): a review counts since the beginning of the 24th calendar month before the month
+        // you fly, so it is good through the last day of the 24th month after the review month. Compared as
+        // YYYY-MM-DD strings (the last day itself is still current), never through Date.
+        const bfrExpiry = lastBfr ? IfrCurrency.endOfCalendarMonthsAfter(lastBfr, 24) : null;
+        const bfrCurrent = bfrExpiry ? today <= bfrExpiry : false;
 
         const statusBadge = (ok) => ok
             ? '<span class="lb-currency-ok">CURRENT</span>'
@@ -1369,12 +1372,6 @@ class Logbook {
         html += '</div>';
 
         this._body.innerHTML = html;
-    }
-
-    _addMonths(dateStr, months) {
-        const d = new Date(dateStr + 'T00:00:00');
-        d.setMonth(d.getMonth() + months);
-        return d.toISOString().slice(0, 10);
     }
 
     // ========== Oil Tab ==========
