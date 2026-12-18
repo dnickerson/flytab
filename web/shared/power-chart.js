@@ -23,8 +23,8 @@
  * position of each 1,000 ft gridline.
  *
  * What is NOT read off the chart:
- *   - ftSl.mp: full-throttle MP at sea level, derived as the MP where the sea-level line
- *     reaches the full-throttle sea-level HP.
+ *   - Full-throttle MP at sea level: derived as the MP where the sea-level line reaches the
+ *     full-throttle sea-level HP (ftSlHp).
  *   - MP between two labelled full-throttle MP lines (28, 26 ... 12 in. Hg): interpolated, as
  *     the Lycoming procedure requires.
  *   - Sea-level lines below 17 in. Hg (the chart's left edge): extended as straight lines.
@@ -44,7 +44,8 @@ const PowerChart = (() => {
     /**
      * Lycoming curve 13358 as read off the chart. Per RPM:
      *   sl:   [slope, intercept]  sea-level line, HP = slope * MP + intercept (read 17-29 in.)
-     *   ftSl: [mp, hp]            full throttle at sea level (hp read, mp derived)
+     *   ftSlHp: hp                full throttle at sea level (read); its MP is where the sea-level
+ *                             line reaches this HP (derived in ftPoints, not stored)
      *   ft:   [[mp, u, hp], ...]  full-throttle point A for each labelled MP line, MP descending
      */
     const O360_A1A = Object.freeze({
@@ -56,11 +57,11 @@ const PowerChart = (() => {
             0.4897, 0.5308, 0.5689, 0.612, 0.6493, 0.69, 0.7235, 0.7643, 0.7974, 0.8343, 0.8713,
             0.9056, 0.9375, 0.968, 1.0],
         rpms: {
-            2700: { sl: [8.442, -62.45], ftSl: [28.75, 180.2], ft: [[28, 0.0422, 175.4], [26, 0.1397, 164.3], [24, 0.2549, 151.2], [22, 0.3623, 139.0], [20, 0.4857, 124.9], [18, 0.5799, 114.2], [16, 0.7016, 100.3], [14, 0.8207, 86.8], [12, 0.9470, 72.4]] },
-            2600: { sl: [8.027, -56.81], ftSl: [28.82, 174.6], ft: [[28, 0.0440, 169.8], [26, 0.1432, 158.9], [24, 0.2574, 146.5], [22, 0.3654, 134.7], [20, 0.4867, 121.5], [18, 0.5826, 111.0], [16, 0.7032, 97.8], [14, 0.8220, 84.9], [12, 0.9483, 71.1]] },
-            2400: { sl: [7.748, -59.73], ftSl: [28.85, 163.8], ft: [[28, 0.0476, 159.0], [26, 0.1500, 148.8], [24, 0.2624, 137.5], [22, 0.3712, 126.5], [20, 0.4886, 114.7], [18, 0.5880, 104.8], [16, 0.7063, 92.9], [14, 0.8247, 81.0], [12, 0.9511, 68.3]] },
-            2200: { sl: [7.161, -55.99], ftSl: [29.11, 152.5], ft: [[28, 0.0513, 147.7], [26, 0.1571, 138.0], [24, 0.2676, 127.8], [22, 0.3775, 117.6], [20, 0.4908, 107.2], [18, 0.5941, 97.6], [16, 0.7102, 86.9], [14, 0.8281, 76.0], [12, 0.9551, 64.3]] },
-            2000: { sl: [6.823, -58.65], ftSl: [29.26, 141.0], ft: [[28, 0.0550, 136.4], [26, 0.1642, 127.2], [24, 0.2730, 118.0], [22, 0.3839, 108.7], [20, 0.4930, 99.5], [18, 0.6003, 90.5], [16, 0.7140, 80.9], [14, 0.8317, 71.0], [12, 0.9592, 60.2]] },
+            2700: { sl: [8.442, -62.45], ftSlHp: 180.2, ft: [[28, 0.0422, 175.4], [26, 0.1397, 164.3], [24, 0.2549, 151.2], [22, 0.3623, 139.0], [20, 0.4857, 124.9], [18, 0.5799, 114.2], [16, 0.7016, 100.3], [14, 0.8207, 86.8], [12, 0.9470, 72.4]] },
+            2600: { sl: [8.027, -56.81], ftSlHp: 174.6, ft: [[28, 0.0440, 169.8], [26, 0.1432, 158.9], [24, 0.2574, 146.5], [22, 0.3654, 134.7], [20, 0.4867, 121.5], [18, 0.5826, 111.0], [16, 0.7032, 97.8], [14, 0.8220, 84.9], [12, 0.9483, 71.1]] },
+            2400: { sl: [7.748, -59.73], ftSlHp: 163.8, ft: [[28, 0.0476, 159.0], [26, 0.1500, 148.8], [24, 0.2624, 137.5], [22, 0.3712, 126.5], [20, 0.4886, 114.7], [18, 0.5880, 104.8], [16, 0.7063, 92.9], [14, 0.8247, 81.0], [12, 0.9511, 68.3]] },
+            2200: { sl: [7.161, -55.99], ftSlHp: 152.5, ft: [[28, 0.0513, 147.7], [26, 0.1571, 138.0], [24, 0.2676, 127.8], [22, 0.3775, 117.6], [20, 0.4908, 107.2], [18, 0.5941, 97.6], [16, 0.7102, 86.9], [14, 0.8281, 76.0], [12, 0.9551, 64.3]] },
+            2000: { sl: [6.823, -58.65], ftSlHp: 141.0, ft: [[28, 0.0550, 136.4], [26, 0.1642, 127.2], [24, 0.2730, 118.0], [22, 0.3839, 108.7], [20, 0.4930, 99.5], [18, 0.6003, 90.5], [16, 0.7140, 80.9], [14, 0.8317, 71.0], [12, 0.9592, 60.2]] },
         },
     });
 
@@ -89,7 +90,7 @@ const PowerChart = (() => {
 
     /** Full-throttle points of one RPM, sea level first: [[mp, u, hp], ...] with u ascending. */
     function ftPoints(c) {
-        return [[c.ftSl[0], 0, c.ftSl[1]], ...c.ft];
+        return [[(c.ftSlHp - c.sl[1]) / c.sl[0], 0, c.ftSlHp], ...c.ft];
     }
 
     /** Point A (u, hp) for an MP, or null outside the full-throttle lines. */
@@ -144,8 +145,14 @@ const PowerChart = (() => {
     function parseNumber(v) {
         if (v === null || v === undefined) return null;
         if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
-        const s = String(v).trim().replace(/,/g, '');
+        let s = String(v).trim();
         if (s === '') return null;
+        // A comma only as a thousands separator ("5,500"). "3,5" (a decimal comma) is refused
+        // rather than read as 35.
+        if (s.includes(',')) {
+            if (!/^[-+]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) return NaN;
+            s = s.replace(/,/g, '');
+        }
         if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(s)) return NaN;
         return Number(s);
     }

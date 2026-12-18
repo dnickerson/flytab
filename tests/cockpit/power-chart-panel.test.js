@@ -63,6 +63,20 @@ describe('PowerChartPanel', () => {
         expect($('[data-out="std"]').textContent).toMatch(/Standard temperature 45°F · ISA \+5°F/);
     });
 
+    it('a cell below 17 in. carries ~ and shows the extension note; none, no note', () => {
+        type('pa', '3000'); type('oat', '48');
+        expect($('[data-out="extrap-note"]').hidden).toBe(true);
+        expect(panel._el.querySelector('.pc-mp--extrap')).toBeNull();
+        type('pa', '12000'); type('oat', '16');
+        const ex = [...panel._el.querySelectorAll('.pc-mp--extrap')];
+        expect(ex.length).toBeGreaterThan(0);
+        for (const td of ex) {
+            expect(td.textContent).toMatch(/^~\d\d\.\d$/);
+            expect(Number(td.textContent.slice(1))).toBeLessThan(17);
+        }
+        expect($('[data-out="extrap-note"]').hidden).toBe(false);
+    });
+
     it('a power above full throttle shows FULL THR and the most available, rounded down', () => {
         type('pa', '9000'); type('oat', '27');
         const r = PowerChart.mpForPower(PowerChart.O360_A1A, { pct: 75, rpm: 2200, paFt: 9000, oatF: 27 });

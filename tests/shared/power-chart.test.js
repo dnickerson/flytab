@@ -20,9 +20,9 @@ const SYN = {
     slMinReadMp: 15,
     altGridU: Array.from({ length: 25 }, (_, i) => i / 24),
     rpms: {
-        2000: { sl: [10, -100], ftSl: [30, 200], ft: [[20, 0.5, 150], [10, 1.0, 80]] },
+        2000: { sl: [10, -100], ftSlHp: 200, ft: [[20, 0.5, 150], [10, 1.0, 80]] },
         // Same, but weak at altitude: full throttle at 18,000 ft (u 0.75) is 95 HP at MP 15.
-        2100: { sl: [10, -100], ftSl: [30, 200], ft: [[20, 0.5, 150], [10, 1.0, 40]] },
+        2100: { sl: [10, -100], ftSlHp: 200, ft: [[20, 0.5, 150], [10, 1.0, 40]] },
     },
 };
 
@@ -144,6 +144,9 @@ describe('input checks', () => {
         expect(PC.checkPa('')).toEqual({ ok: false, error: 'Enter Pressure altitude' });
         expect(PC.checkPa('abc').ok).toBe(false);
         expect(PC.checkPa('5,500')).toEqual({ ok: true, value: 5500 });
+        expect(PC.checkPa('12,500.5')).toEqual({ ok: true, value: 12500.5 });
+        expect(PC.checkPa('5,5').ok).toBe(false);          // decimal comma: refused, not 55
+        expect(PC.checkPa('55,00').ok).toBe(false);
         expect(PC.checkPa('25000').ok).toBe(false);
         expect(PC.checkPa('-100').ok).toBe(false);
         expect(PC.checkPa(null).ok).toBe(false);
@@ -152,6 +155,7 @@ describe('input checks', () => {
         expect(PC.checkOat('-10')).toEqual({ ok: true, value: -10 });
         expect(PC.checkOat('131').ok).toBe(false);
         expect(PC.checkOat('1e3').ok).toBe(false);
+        expect(PC.checkOat('-3,5').ok).toBe(false);         // not -35
     });
 });
 
@@ -173,16 +177,27 @@ describe('shipped chart (Lycoming curve 13358) properties', () => {
     const C = PC.O360_A1A;
     const RPMS = [2000, 2200, 2400, 2600, 2700];
 
-    it('each RPM: sea-level line meets the full-throttle sea-level point, MP lines descend', () => {
+    it('each RPM: full throttle and hpStandard agree exactly at sea level; MP lines descend', () => {
         for (const rpm of RPMS) {
             const c = C.rpms[rpm];
-            near(c.sl[0] * c.ftSl[0] + c.sl[1], c.ftSl[1], 0.1);   // ftSl.mp is rounded to 0.01 in.
-            const mps = [c.ftSl[0], ...c.ft.map(p => p[0])];
+            const ft = PC.fullThrottle(C, rpm, 0);
+            near(PC.hpStandard(C, rpm, ft.mp, 0), ft.hpStd, 1e-9);
+            near(ft.hpStd, c.ftSlHp, 1e-9);
+            const mps = [ft.mp, ...c.ft.map(p => p[0])];
             const us = [0, ...c.ft.map(p => p[1])];
             for (let i = 1; i < mps.length; i++) {
                 expect(mps[i]).toBeLessThan(mps[i - 1]);
                 expect(us[i]).toBeGreaterThan(us[i - 1]);
             }
+        }
+    });
+
+    it('a hot day needs more MP than a cold day, at altitude too', () => {
+        for (const pa of [0, 4000, 8000]) {
+            const isa = PC.stdTempF(pa);
+            const mp = (oat) => PC.mpForPower(C, { pct: 60, rpm: 2400, paFt: pa, oatF: oat }).mp;
+            expect(mp(isa - 30)).toBeLessThan(mp(isa));
+            expect(mp(isa + 30)).toBeGreaterThan(mp(isa));
         }
     });
 
