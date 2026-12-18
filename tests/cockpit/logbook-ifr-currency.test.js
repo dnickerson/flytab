@@ -26,6 +26,16 @@ async function ifrSection(entries, today = '2026-12-17') {
     const text = lb._body.innerHTML.replace(/<[^>]+>/g, '|').replace(/\s+/g, ' ').replace(/(\| ?)+/g, '|');
     return text.slice(text.indexOf('IFR Currency'), text.indexOf('Flight Review'));
 }
+async function ifrSectionAt(instant, entries) {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    const lb = Object.create(Logbook.prototype);
+    lb._body = { innerHTML: '' };
+    lb.getEntries = async () => [...entries].sort((a, b) => (a.date < b.date ? 1 : -1));
+    await lb._renderCurrency();
+    const text = lb._body.innerHTML.replace(/<[^>]+>/g, '|').replace(/\s+/g, ' ').replace(/(\| ?)+/g, '|');
+    return text.slice(text.indexOf('IFR Currency'), text.indexOf('Flight Review'));
+}
 const row = (n, holds = 0) => {
     const r = { holds };
     for (let i = 1; i <= n; i++) r[`approach_${i}`] = 'ILS 19';
@@ -34,21 +44,46 @@ const row = (n, holds = 0) => {
 
 afterEach(() => vi.useRealTimers());
 
-describe('Logbook currency tab — IFR section', () => {
-    it('counts a flight recorded this evening, dated in UTC (tomorrow locally)', async () => {
-        // 2026-12-17 20:30 in New York = 2026-12-18 01:30Z; createEntry stamps the entry 2026-12-18.
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-12-18T01:30:00Z'));
-        expect(IfrCurrency.localToday()).toBe('2026-12-17'); // guards the zone this case depends on
-        const lb = Object.create(Logbook.prototype);
-        lb._body = { innerHTML: '' };
-        lb.getEntries = async () => [{ date: '2026-12-18', ...row(6, 1) }];
-        await lb._renderCurrency();
-        const text = lb._body.innerHTML.replace(/<[^>]+>/g, '|').replace(/\s+/g, ' ').replace(/(\| ?)+/g, '|');
-        expect(text).toContain('6 of 6 |CURRENT');
-        expect(text).toContain('IFR Current Through|2027-06-30');
+describe('index.html', () => {
+    it('loads shared/ifr-currency.js before cockpit/logbook.js (the Logbook uses IfrCurrency)', () => {
+        const html = read('web/index.html');
+        const lib = html.indexOf('./shared/ifr-currency.js');
+        expect(lib).toBeGreaterThan(-1);
+        expect(lib).toBeLessThan(html.indexOf('./cockpit/logbook.js'));
     });
+});
 
+describe('Logbook currency tab — IFR section', () => {
+    it('counts a flight recorded this evening (stored with tomorrow\'s UTC date) on today\'s local date', async () => {
+        // 2026-12-17 20:30 in New York = 2026-12-18 01:30Z; createEntry stores 2026-12-18 / 01:30Z.
+        const s = await ifrSectionAt('2026-12-18T01:30:00Z', [{ date: '2026-12-18', time_out: '01:30Z', ...row(6, 1) }]);
+        expect(s).toContain('6 of 6 |CURRENT');
+        expect(s).toContain('IFR Current Through|2027-06-30');
+    });
+    it('month end: an evening flight on Jan 31 (stored as Feb 1 UTC) counts in January, not February', async () => {
+        process.env.TZ = 'America/Chicago';
+        try {
+            const flight = [{ date: '2025-02-01', time_out: '01:00Z', ...row(6, 1) }]; // 19:00 CST Jan 31
+            const atFlight = await ifrSectionAt('2025-02-01T01:30:00Z', flight);
+            expect(atFlight).toContain('IFR Current Through|2025-07-31');
+            // On Aug 31 the pilot is in the grace period, not current.
+            const aug31 = await ifrSectionAt('2025-08-31T17:00:00Z', flight);
+            expect(aug31).toContain('NOT CURRENT');
+            expect(aug31).toContain('GRACE PERIOD');
+            expect(aug31).not.toContain('IFR Current Through');
+        } finally { process.env.TZ = 'America/New_York'; }
+    });
+    it('month end, the other way: tasks on the last evening of grace regain currency', async () => {
+        process.env.TZ = 'America/Chicago';
+        try {
+            // Current through 2025-01-31 (tasks in July 2024), grace through 2025-07-31; the regaining flight
+            // is 19:00 CDT on 2025-07-31, stored as 2025-08-01 / 00:00Z.
+            const rows = [{ date: '2024-07-10', ...row(6, 1) }, { date: '2025-08-01', time_out: '00:00Z', ...row(6, 1) }];
+            const s = await ifrSectionAt('2025-08-01T01:00:00Z', rows);
+            expect(s).toContain('IFR Current Through|2026-01-31');
+            expect(s).not.toContain('IPC REQUIRED');
+        } finally { process.env.TZ = 'America/New_York'; }
+    });
     it('counts the whole calendar month, not 182.6 days: 6 approaches + hold on 06-05 are current through 12-31', async () => {
         const s = await ifrSection([{ date: '2026-06-05', ...row(6, 1) }]);
         expect(s).toContain('6 of 6 |CURRENT');
@@ -82,16 +117,28 @@ describe('Logbook currency tab — IFR section', () => {
         expect(s).toContain('0 of 6 |EXPIRED');
         expect(s).toContain('NOT ESTABLISHED');
     });
-    it('lapsed in October: GRACE PERIOD, lapsed after 2026-10-31, IPC required by 2027-04-30', async () => {
+    it('lapsed in October: NOT CURRENT (grace period), lapsed after 2026-10-31, regain without IPC by 2027-04-30', async () => {
         const s = await ifrSection([{ date: '2026-04-10', ...row(6, 1) }]);
-        expect(s).toContain('GRACE PERIOD');
+        expect(s).toContain('IFR Status|NOT CURRENT|GRACE PERIOD');
         expect(s).toContain('Lapsed After|2026-10-31');
-        expect(s).toContain('IPC Required By|2027-04-30');
+        expect(s).toContain('Regain Without IPC By|2027-04-30');
     });
     it('past the grace period: IPC REQUIRED', async () => {
         const s = await ifrSection([{ date: '2025-01-10', ...row(6, 1) }]);
         expect(s).toContain('IPC REQUIRED');
-        expect(s).not.toContain('IPC Required By');
+        expect(s).not.toContain('Regain Without IPC By');
+    });
+    it('tasks flown after the grace period ran out do not read CURRENT (61.57(d): IPC first)', async () => {
+        const s = await ifrSection([{ date: '2024-01-10', ...row(6, 1) }, { date: '2026-11-10', ...row(6, 1) }], '2026-11-15');
+        expect(s).toContain('IPC REQUIRED');
+        expect(s).toContain('6 of 6 |NEEDS IPC');
+        expect(s).toContain('1 of 1 |NEEDS IPC');
+        expect(s).not.toContain('|CURRENT');
+    });
+    it('an ipc of N/A is not an IPC', async () => {
+        const s = await ifrSection([{ date: '2026-07-15', ipc: 'N/A' }]);
+        expect(s).not.toContain('Last IPC');
+        expect(s).toContain('NOT ESTABLISHED');
     });
     it('no IFR history at all: NOT ESTABLISHED', async () => {
         const s = await ifrSection([{ date: '2026-12-01' }]);

@@ -4,8 +4,11 @@
  * FlyTab — IFR currency (14 CFR 61.57(c)/(d)) from logbook entries.
  *
  * A port of flywhere's lib/logbook/currency.ts (flywhere PR #171). Keep the two in step:
- * the same rules and the same answers for the same logbook. The one addition is
- * compute()'s `opts.latest` (see there); flywhere's version has no such option.
+ * the same rules and the same answers for the same logbook. Differences, both FlyTab-side:
+ *  - localFlightDate(): the tablet stamps a recorded flight with its UTC date and a Zulu out time
+ *    ("01:00Z"); the Logbook converts such rows to the pilot's local date before compute(), so an
+ *    evening flight is not counted in the next day's (or month's) calendar month.
+ *  - isFlagSet() treats placeholders such as "N/A", "none", "-" as not set.
  *
  * Everything works on 'YYYY-MM-DD' strings and calendar-month indexes, never on Date
  * arithmetic, so the result does not depend on the tablet's time zone.
@@ -99,23 +102,51 @@ const IfrCurrency = (() => {
         return total;
     }
 
-    /** True for a logged boolean-ish endorsement field ("TRUE", "x", a note) — not "", "FALSE", "0". */
+    // Values of a free-text endorsement field (flight_review, ipc) that mean "not done".
+    const NOT_SET = new Set(['', 'false', 'f', '0', 'no', 'n', 'none', 'n/a', 'na', 'null', 'nil', '-', '--', 'off']);
+
+    /**
+     * True for a logged boolean-ish endorsement field ("TRUE", "x", a note such as "BFR w/ CFI");
+     * false for blanks, FALSE/0/no and placeholders ("N/A", "none", "-"). flywhere stores these
+     * fields as free text, so anything else typed there counts.
+     */
     function isFlagSet(v) {
         if (v === true) return true;
-        const s = String(v ?? '').trim().toLowerCase();
-        return s !== '' && s !== 'false' && s !== '0' && s !== 'no';
+        if (v === false || v === null || v === undefined) return false;
+        return !NOT_SET.has(String(v).trim().toLowerCase());
+    }
+
+    const ZULU_TIME_RE = /^(\d{1,2}):?(\d{2})\s*z$/i;
+
+    /**
+     * The pilot's local date for a logbook row. A row recorded on the tablet carries the UTC date of
+     * its start and a Zulu out time ("01:00Z"): that pair is one instant, converted here to the
+     * tablet's local date (7 pm Central on Jan 31 is stored as 2025-02-01 / 01:00Z -> 2025-01-31).
+     * Rows without an explicit "Z" out time, and ForeFlight imports (their date is already the
+     * pilot's), keep their date. A malformed date is returned as it was.
+     */
+    function localFlightDate(entry) {
+        const raw = entry ? entry.date : undefined;
+        const m = DATE_RE.exec(raw || '');
+        if (!m) return raw;
+        const date = String(raw).slice(0, 10);
+        if (entry.source === 'foreflight') return date;
+        const t = ZULU_TIME_RE.exec(String(entry.time_out ?? '').trim());
+        if (!t) return date;
+        const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        const hh = Number(t[1]), mm = Number(t[2]);
+        const mi = monthIndex(date);
+        if (mi === null || d < 1 || date > lastOfMonth(mi) || hh > 23 || mm > 59) return date;
+        return localToday(new Date(Date.UTC(y, mo - 1, d, hh, mm)));
     }
 
     /**
-     * @param {Array} entries logbook rows (any order)
-     * @param {string} today  the tablet's local date, YYYY-MM-DD: sets the lookback and the status
-     * @param {{latest?: string}} [opts]  `latest`: the newest row date still counted (default: today).
-     *   FlyTab stamps recorded flights with a UTC date, which on a US evening is already tomorrow
-     *   locally; the Logbook passes the later of the local and UTC date so such a flight counts at once.
-     *   Rows after `latest` are future-dated and ignored.
+     * @param {Array} entries logbook rows (any order), dated in the pilot's local calendar
+     *   (see localFlightDate)
+     * @param {string} today  the local date, YYYY-MM-DD: sets the lookback and the status.
+     *   Rows dated after it are future-dated and ignored.
      */
-    function compute(entries, today = localToday(), opts = {}) {
-        const latest = opts.latest && opts.latest > today ? opts.latest : today;
+    function compute(entries, today = localToday()) {
         const todayMi = monthIndex(today);
         if (todayMi === null) throw new Error(`IfrCurrency.compute: bad today "${today}"`);
         const lookbackMi = todayMi - 6;
@@ -123,7 +154,7 @@ const IfrCurrency = (() => {
 
         // Oldest first; ignore malformed and future-dated rows.
         const rows = (entries || [])
-            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= latest)
+            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= today)
             .map(e => ({
                 date: String(e.date).slice(0, 10),
                 mi: monthIndex(e.date),
@@ -213,7 +244,7 @@ const IfrCurrency = (() => {
         };
     }
 
-    return { monthIndex, firstOfMonth, lastOfMonth, endOfCalendarMonthsAfter, localToday, daysBetween, countApproaches, isFlagSet, compute };
+    return { monthIndex, firstOfMonth, lastOfMonth, endOfCalendarMonthsAfter, localToday, daysBetween, countApproaches, isFlagSet, localFlightDate, compute };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

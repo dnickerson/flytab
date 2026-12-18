@@ -252,7 +252,8 @@ class Logbook {
 
         const isEdit = !!entry;
         const e = entry || {};
-        const today = new Date().toISOString().slice(0, 10);
+        // A new entry defaults to the pilot's local date (not UTC, which is tomorrow on a US evening).
+        const today = IfrCurrency.localToday();
 
         const overlay = document.createElement('div');
         overlay.id = 'logbookForm';
@@ -1202,21 +1203,30 @@ class Logbook {
         const nightLdg = recent.reduce((s, e) => s + (e.night_landings_full_stop || 0), 0);
         const totalHrs = entries.reduce((s, e) => s + (e.flight_time_hours || e.total_time || 0), 0);
 
+        // IFR currency and flight review go by calendar months of the pilot's local date. A recorded flight
+        // is stored with its UTC date and a Zulu out time (createEntry): 7 pm Central on Jan 31 is
+        // 2025-02-01 / 01:00Z, which must count in January, not February (IfrCurrency.localFlightDate).
+        const today = IfrCurrency.localToday();
+        const pilotEntries = entries.map(e => {
+            const d = IfrCurrency.localFlightDate(e);
+            return d === e.date ? e : { ...e, date: d };
+        });
+
         // Last flight review: the newest entry whose flight_review is really set (ForeFlight imports carry
-        // "FALSE") and whose date can be read; an undated or malformed row does not hide an older review.
-        const bfrEntry = entries.find(e => IfrCurrency.isFlagSet(e.flight_review) && IfrCurrency.monthIndex(e.date) !== null);
+        // "FALSE"; placeholders such as "N/A" are not a review) and whose date can be read; an undated or
+        // malformed row does not hide an older review. Newest by local date: the order can change.
+        const bfrEntry = [...pilotEntries]
+            .filter(e => IfrCurrency.isFlagSet(e.flight_review) && IfrCurrency.monthIndex(e.date) !== null)
+            .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0];
         const lastBfr = bfrEntry ? String(bfrEntry.date).slice(0, 10) : null;
 
         // IFR currency (14 CFR 61.57(c)/(d)) by calendar months — see web/shared/ifr-currency.js
-        const today = IfrCurrency.localToday();
-        // Recorded flights are dated in UTC (createEntry): on a US evening that is already tomorrow locally.
-        const utcToday = new Date().toISOString().slice(0, 10);
-        const ifr = IfrCurrency.compute(entries, today, { latest: utcToday });
+        const ifr = IfrCurrency.compute(pilotEntries, today);
         const lastIpc = ifr.lastIpcDate;
         const ifrCurrent = ifr.status === 'current';
         // An IPC that sets the currency date satisfies the approach and hold requirements too.
         const ipcResets = ifrCurrent && ifr.limitedBy === 'ipc';
-        const recent6m = entries.filter(e => (e.date || '') >= ifr.lookbackStart);
+        const recent6m = pilotEntries.filter(e => (e.date || '') >= ifr.lookbackStart && (e.date || '') <= today);
         const actInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.actual_instrument) || 0), 0);
         const simInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.simulated_instrument) || 0), 0);
 
@@ -1259,13 +1269,18 @@ class Logbook {
 
         html += '<div class="lb-currency-section">';
         html += '<h3 class="lb-section-title">IFR Currency (6 calendar months)</h3>';
+        // 61.57(d): after more than six calendar months without currency, approaches and holds flown
+        // since do not count until an IPC, so their counts must not read CURRENT.
+        const taskBadge = (ok) => ifr.status === 'lapsed'
+            ? '<span class="lb-currency-expired">NEEDS IPC</span>'
+            : statusBadge(ok);
         html += `<div class="lb-currency-row">
             <span>Approaches (since ${ifr.lookbackStart})</span>
-            <span>${ifr.approachesInLookback} of 6 ${statusBadge(ifr.approachesInLookback >= 6 || ipcResets)}</span>
+            <span>${ifr.approachesInLookback} of 6 ${taskBadge(ifr.approachesInLookback >= 6 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
             <span>Holds (since ${ifr.lookbackStart})</span>
-            <span>${ifr.holdsInLookback} of 1 ${statusBadge(ifr.holdsInLookback >= 1 || ipcResets)}</span>
+            <span>${ifr.holdsInLookback} of 1 ${taskBadge(ifr.holdsInLookback >= 1 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
             <span>Actual Instrument (6mo)</span>
@@ -1282,7 +1297,9 @@ class Logbook {
                 <span>${ifr.currentThrough} (${daysLeft}d) ${statusBadge(true)}</span>
             </div>`;
         } else {
-            const label = ifr.status === 'grace' ? '<span class="lb-currency-grace">GRACE PERIOD</span>'
+            // Grace is NOT current: no IFR as PIC until the tasks are flown again (61.57(c)).
+            const label = ifr.status === 'grace'
+                ? '<span class="lb-currency-expired">NOT CURRENT</span> <span class="lb-currency-grace">GRACE PERIOD</span>'
                 : ifr.status === 'lapsed' ? '<span class="lb-currency-expired">IPC REQUIRED</span>'
                 : '<span class="lb-currency-expired">NOT ESTABLISHED</span>';
             html += `<div class="lb-currency-row">
@@ -1300,7 +1317,7 @@ class Logbook {
                 <span>Lapsed After</span><span>${ifr.currentThrough}</span>
             </div>`;
             html += `<div class="lb-currency-row">
-                <span>IPC Required By</span>
+                <span>Regain Without IPC By</span>
                 <span>${ifr.graceThrough}</span>
             </div>`;
         }

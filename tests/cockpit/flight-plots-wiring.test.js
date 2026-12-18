@@ -9,6 +9,8 @@ import { readFileSync } from 'fs';
 global.DiagLog = { log: vi.fn() };
 global.CockpitConfig = { aircraft: () => 'N194JT' };
 global.wireTap = (el, fn) => el.addEventListener('click', fn);
+// index.html loads shared/ifr-currency.js before cockpit/logbook.js; the entry form uses it for its date.
+global.IfrCurrency = new Function(readFileSync('web/shared/ifr-currency.js', 'utf8') + '\nreturn IfrCurrency;')();
 const src = readFileSync('web/cockpit/logbook.js', 'utf8');
 const Logbook = new Function(src + '\nreturn Logbook;')();
 
