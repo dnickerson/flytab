@@ -1114,15 +1114,18 @@ class StickyValveMonitor extends EventTarget {
 
     /**
      * Whole days from the most recent logbook entry of this aircraft (its
-     * YYYY-MM-DD `date`, UTC) to nowMs; null when unknown (no tail, no dated
-     * entry, a date in the future). Same-day flights give 0.
+     * YYYY-MM-DD local date, from `dateOf`; default its `date`) to the local
+     * date of nowMs; null when unknown (no tail, no dated entry, a date in the
+     * future). Same-day flights give 0. app.js passes IfrCurrency.localFlightDate,
+     * which gives an evening flight stored with tomorrow's UTC date its local date.
      */
-    static daysSinceLastFlight(entries, tail, nowMs) {
+    static daysSinceLastFlight(entries, tail, nowMs, dateOf = (e) => e.date) {
         if (!tail || !Array.isArray(entries) || !Number.isFinite(nowMs)) return null;
         let latest = null;
         for (const e of entries) {
             if (!e || (e.aircraft_tail || e.aircraft_id) !== tail) continue;
-            const m = typeof e.date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(e.date) : null;
+            const date = dateOf(e);
+            const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date) : null;
             if (!m) continue;
             const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
             if (!Number.isFinite(ms)) continue;
@@ -1130,7 +1133,7 @@ class StickyValveMonitor extends EventTarget {
         }
         if (latest === null) return null;
         const now = new Date(nowMs);
-        const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
         const days = Math.round((today - latest) / 86400000);
         return days >= 0 ? days : null;
     }

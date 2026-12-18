@@ -3,7 +3,7 @@
  * Android Capacitor cockpit app. All data local. Pi for live telemetry only.
  */
 
-const FLYTAB_VERSION = 'v13.52';
+const FLYTAB_VERSION = 'v13.58';
 
 // === Diagnostic Logger (ring buffer in localStorage) ==========
 // Kept in memory and saved at most every FLUSH_MS (errors at once). Every log()
@@ -828,7 +828,7 @@ class FlyTabApp {
                     this.logbook.getEntries()
                         .then((entries) => {
                             const tail = (typeof CockpitConfig !== 'undefined') ? CockpitConfig.aircraft('tail') : null;
-                            this.stickyValve.setDaysSinceFlight(StickyValveMonitor.daysSinceLastFlight(entries, tail, Date.now()));
+                            this.stickyValve.setDaysSinceFlight(StickyValveMonitor.daysSinceLastFlight(entries, tail, Date.now(), IfrCurrency.localFlightDate));
                         })
                         .catch((err) => console.warn('[StickyValve] days since flight unavailable:', err));
                 }

@@ -252,7 +252,8 @@ class Logbook {
 
         const isEdit = !!entry;
         const e = entry || {};
-        const today = new Date().toISOString().slice(0, 10);
+        // A new entry defaults to the pilot's local date (not UTC, which is tomorrow on a US evening).
+        const today = IfrCurrency.localToday();
 
         const overlay = document.createElement('div');
         overlay.id = 'logbookForm';
@@ -514,14 +515,17 @@ class Logbook {
         // Fall back to filename parsing for manually-created entries.
         let depIcao = flightDetail.depIcao || 'UNKN';
         let destIcao = flightDetail.destIcao || 'UNKN';
-        let dateStr = flightDetail.startTime
-            ? flightDetail.startTime.slice(0, 10)
-            : new Date().toISOString().slice(0, 10);
+        // The pilot's local date of the start (7:30 pm Central on Jan 31 is Jan 31, though 01:30Z is
+        // Feb 1). The out time stays Zulu and the recording's file name keeps the UTC date.
+        const start = flightDetail.startTime ? new Date(flightDetail.startTime) : null;
+        const startOk = start !== null && Number.isFinite(start.getTime());
+        let dateStr = startOk ? IfrCurrency.localToday(start) : IfrCurrency.localToday();
 
         if ((depIcao === 'UNKN' || destIcao === 'UNKN') && csvFilename) {
             const parsed = Logbook.parseFlightFilename(csvFilename);
             if (parsed) {
-                dateStr = parsed.date;
+                // The file name's date is the UTC date of the start: only when there is no start time.
+                if (!startOk) dateStr = parsed.date;
                 if (depIcao === 'UNKN') depIcao = parsed.dep;
                 if (destIcao === 'UNKN') destIcao = parsed.dest;
             }
@@ -579,6 +583,8 @@ class Logbook {
             to_airport: destIcao,
             time_out: flightDetail.startTime ? flightDetail.startTime.slice(11, 16) + 'Z' : '',
             time_in: flightDetail.endTime ? flightDetail.endTime.slice(11, 16) + 'Z' : '',
+            // `date` is the pilot's local date (IfrCurrency.recordedUtcStart); before v13.57 it was UTC.
+            date_basis: 'local',
             route: route,
             flight_time_hours: flightTimeHours,
             total_time: flightTimeHours,
@@ -868,17 +874,38 @@ class Logbook {
      * a day's entries happened to come first.
      */
     static compareNewestFirst(a, b) {
+        return Logbook._compareSortKeys(Logbook._sortKey(a), Logbook._sortKey(b));
+    }
+
+    /** A copy of the list, newest first (compareNewestFirst), working out each entry's key once. */
+    static sortNewestFirst(list) {
+        return list.map((e, i) => ({ e, i, k: Logbook._sortKey(e) }))
+            .sort((x, y) => Logbook._compareSortKeys(x.k, y.k) || x.i - y.i)
+            .map((x) => x.e);
+    }
+
+    static _compareSortKeys(a, b) {
+        const desc = (x, y) => (x < y ? 1 : x > y ? -1 : 0);
+        return desc(a.day, b.day) || desc(a.time, b.time) || desc(a.created, b.created);
+    }
+
+    static _sortKey(e) {
+        const created = e.created_at || '';
+        // A flight recorded on this tablet goes by its real start (UTC), whether its date is stored as
+        // the UTC date (before v13.57) or the local one: an evening flight past 00:00Z stays above that
+        // afternoon's flight. That keeps the order, and the Hobbs carried into a new entry, as before.
+        const r = IfrCurrency.recordedUtcStart(e);
+        if (r) return { day: r.utc.slice(0, 10), time: r.utc.slice(11), created };
         // An entry with no date goes by created_at's day (and its time when it has no out time), not by
         // the whole timestamp, which would sort it above every dated entry that day.
-        const day = (e) => e.date || String(e.created_at || '').slice(0, 10);
-        const time = (e) => {
-            // The Out field is free text: "18:09Z", "21:26", or typed "1809".
-            const m = String(e.time_out ?? '').match(/^(\d{1,2}):?(\d{2})/)
-                || (!e.date && String(e.created_at || '').match(/T(\d{2}):(\d{2})/));
-            return m ? m[1].padStart(2, '0') + ':' + m[2] : '';
+        // The Out field is free text: "18:09Z", "21:26", or typed "1809".
+        const m = String(e.time_out ?? '').match(/^(\d{1,2}):?(\d{2})/)
+            || (!e.date && String(created).match(/T(\d{2}):(\d{2})/));
+        return {
+            day: e.date || String(created).slice(0, 10),
+            time: m ? m[1].padStart(2, '0') + ':' + m[2] : '',
+            created,
         };
-        const desc = (x, y) => (x < y ? 1 : x > y ? -1 : 0);
-        return desc(day(a), day(b)) || desc(time(a), time(b)) || desc(a.created_at || '', b.created_at || '');
     }
 
     async getEntries({ limit = 0, includeTombstones = false } = {}) {
@@ -888,9 +915,8 @@ class Logbook {
                 const tx = db.transaction(Logbook.IDB_STORE, 'readonly');
                 const req = tx.objectStore(Logbook.IDB_STORE).getAll();
                 req.onsuccess = () => {
-                    let entries = (req.result || [])
-                        .filter(e => includeTombstones || !e.deleted_at)
-                        .sort(Logbook.compareNewestFirst);
+                    let entries = Logbook.sortNewestFirst((req.result || [])
+                        .filter(e => includeTombstones || !e.deleted_at));
                     if (limit > 0) entries = entries.slice(0, limit);
                     db.close();
                     resolve(entries);
@@ -1202,19 +1228,30 @@ class Logbook {
         const nightLdg = recent.reduce((s, e) => s + (e.night_landings_full_stop || 0), 0);
         const totalHrs = entries.reduce((s, e) => s + (e.flight_time_hours || e.total_time || 0), 0);
 
-        // Find last BFR from local entries
-        const lastBfr = entries.find(e => e.flight_review)?.date || null;
+        // IFR currency and flight review go by calendar months of the pilot's local date. A recorded flight
+        // is stored with its UTC date and a Zulu out time (createEntry): 7 pm Central on Jan 31 is
+        // 2025-02-01 / 01:00Z, which must count in January, not February (IfrCurrency.localFlightDate).
+        const today = IfrCurrency.localToday();
+        const pilotEntries = entries.map(e => {
+            const d = IfrCurrency.localFlightDate(e);
+            return d === e.date ? e : { ...e, date: d };
+        });
+
+        // Last flight review: the newest entry whose flight_review is really set (ForeFlight imports carry
+        // "FALSE"; placeholders such as "N/A" are not a review) and whose date can be read; an undated or
+        // malformed row does not hide an older review. Newest by local date: the order can change.
+        const bfrEntry = [...pilotEntries]
+            .filter(e => IfrCurrency.isFlagSet(e.flight_review) && IfrCurrency.monthIndex(e.date) !== null)
+            .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0];
+        const lastBfr = bfrEntry ? String(bfrEntry.date).slice(0, 10) : null;
 
         // IFR currency (14 CFR 61.57(c)/(d)) by calendar months — see web/shared/ifr-currency.js
-        const today = IfrCurrency.localToday();
-        // Recorded flights are dated in UTC (createEntry): on a US evening that is already tomorrow locally.
-        const utcToday = new Date().toISOString().slice(0, 10);
-        const ifr = IfrCurrency.compute(entries, today, { latest: utcToday });
+        const ifr = IfrCurrency.compute(pilotEntries, today);
         const lastIpc = ifr.lastIpcDate;
         const ifrCurrent = ifr.status === 'current';
         // An IPC that sets the currency date satisfies the approach and hold requirements too.
         const ipcResets = ifrCurrent && ifr.limitedBy === 'ipc';
-        const recent6m = entries.filter(e => (e.date || '') >= ifr.lookbackStart);
+        const recent6m = pilotEntries.filter(e => (e.date || '') >= ifr.lookbackStart && (e.date || '') <= today);
         const actInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.actual_instrument) || 0), 0);
         const simInst6m = recent6m.reduce((s, e) => s + (parseFloat(e.simulated_instrument) || 0), 0);
 
@@ -1233,8 +1270,11 @@ class Logbook {
             }
         } catch { /* offline — use local only */ }
 
-        const bfrExpiry = lastBfr ? this._addMonths(lastBfr, 24) : null;
-        const bfrCurrent = bfrExpiry ? new Date(bfrExpiry) > new Date() : false;
+        // 14 CFR 61.56(c): a review counts since the beginning of the 24th calendar month before the month
+        // you fly, so it is good through the last day of the 24th month after the review month. Compared as
+        // YYYY-MM-DD strings (the last day itself is still current), never through Date.
+        const bfrExpiry = lastBfr ? IfrCurrency.endOfCalendarMonthsAfter(lastBfr, 24) : null;
+        const bfrCurrent = bfrExpiry ? today <= bfrExpiry : false;
 
         const statusBadge = (ok) => ok
             ? '<span class="lb-currency-ok">CURRENT</span>'
@@ -1254,13 +1294,18 @@ class Logbook {
 
         html += '<div class="lb-currency-section">';
         html += '<h3 class="lb-section-title">IFR Currency (6 calendar months)</h3>';
+        // 61.57(d): after more than six calendar months without currency, approaches and holds flown
+        // since do not count until an IPC, so their counts must not read CURRENT.
+        const taskBadge = (ok) => ifr.status === 'lapsed'
+            ? '<span class="lb-currency-expired">NEEDS IPC</span>'
+            : statusBadge(ok);
         html += `<div class="lb-currency-row">
             <span>Approaches (since ${ifr.lookbackStart})</span>
-            <span>${ifr.approachesInLookback} of 6 ${statusBadge(ifr.approachesInLookback >= 6 || ipcResets)}</span>
+            <span>${ifr.approachesInLookback} of 6 ${taskBadge(ifr.approachesInLookback >= 6 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
             <span>Holds (since ${ifr.lookbackStart})</span>
-            <span>${ifr.holdsInLookback} of 1 ${statusBadge(ifr.holdsInLookback >= 1 || ipcResets)}</span>
+            <span>${ifr.holdsInLookback} of 1 ${taskBadge(ifr.holdsInLookback >= 1 || ipcResets)}</span>
         </div>`;
         html += `<div class="lb-currency-row">
             <span>Actual Instrument (6mo)</span>
@@ -1277,7 +1322,9 @@ class Logbook {
                 <span>${ifr.currentThrough} (${daysLeft}d) ${statusBadge(true)}</span>
             </div>`;
         } else {
-            const label = ifr.status === 'grace' ? '<span class="lb-currency-grace">GRACE PERIOD</span>'
+            // Grace is NOT current: no IFR as PIC until the tasks are flown again (61.57(c)).
+            const label = ifr.status === 'grace'
+                ? '<span class="lb-currency-expired">NOT CURRENT</span> <span class="lb-currency-grace">GRACE PERIOD</span>'
                 : ifr.status === 'lapsed' ? '<span class="lb-currency-expired">IPC REQUIRED</span>'
                 : '<span class="lb-currency-expired">NOT ESTABLISHED</span>';
             html += `<div class="lb-currency-row">
@@ -1295,7 +1342,7 @@ class Logbook {
                 <span>Lapsed After</span><span>${ifr.currentThrough}</span>
             </div>`;
             html += `<div class="lb-currency-row">
-                <span>IPC Required By</span>
+                <span>Regain Without IPC By</span>
                 <span>${ifr.graceThrough}</span>
             </div>`;
         }
@@ -1369,12 +1416,6 @@ class Logbook {
         html += '</div>';
 
         this._body.innerHTML = html;
-    }
-
-    _addMonths(dateStr, months) {
-        const d = new Date(dateStr + 'T00:00:00');
-        d.setMonth(d.getMonth() + months);
-        return d.toISOString().slice(0, 10);
     }
 
     // ========== Oil Tab ==========

@@ -16,6 +16,8 @@ global.CockpitConfig = { get: () => ({}), aircraft: () => null };
 global.wireTap = () => {};
 const FlightRecorder = new Function(read('web/cockpit/flight-recorder.js') + '\nreturn FlightRecorder;')();
 const EngineMLBridge = new Function(read('web/cockpit/engine-ml.js') + '\nreturn EngineMLBridge;')();
+// index.html loads shared/ifr-currency.js before cockpit/logbook.js (createEntry dates, list order).
+global.IfrCurrency = new Function(readFileSync('web/shared/ifr-currency.js', 'utf8') + '\nreturn IfrCurrency;')();
 const Logbook = new Function(read('web/cockpit/logbook.js') + '\nreturn Logbook;')();
 globalThis.EngineMLBridge = EngineMLBridge;          // a global in the app (index.html)
 

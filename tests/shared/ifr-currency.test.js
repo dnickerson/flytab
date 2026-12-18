@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 
 const IfrCurrency = new Function(readFileSync('web/shared/ifr-currency.js', 'utf8') + '\nreturn IfrCurrency;')();
-const { compute, countApproaches, endOfCalendarMonthsAfter, lastOfMonth, monthIndex, isFlagSet, daysBetween } = IfrCurrency;
+const { compute, countApproaches, endOfCalendarMonthsAfter, lastOfMonth, monthIndex, isFlagSet, daysBetween, localFlightDate } = IfrCurrency;
 
 const e = (date, approaches = [], holds = 0, ipc = '') => {
     const row = { date, holds, ipc };
@@ -58,9 +58,54 @@ describe('approach counting', () => {
         // A count that is not a whole number is read as one approach.
         expect(countApproaches(e('2026-01-01', ['2.5;RNAV;24;KXYZ;;', '-1;RNAV;24;KXYZ;;']))).toBe(2);
     });
-    it('flag parsing', () => {
-        for (const v of ['TRUE', 'x', true]) expect(isFlagSet(v)).toBe(true);
-        for (const v of ['', null, undefined, 'FALSE', ' no ', '0', false]) expect(isFlagSet(v)).toBe(false);
+    it('flag parsing: TRUE, x and notes are set; blanks, FALSE/0/no and placeholders are not', () => {
+        for (const v of ['TRUE', 'x', 'X', true, 'BFR w/ CFI', 'yes', '1']) expect(isFlagSet(v)).toBe(true);
+        for (const v of ['', null, undefined, 'FALSE', 'f', ' no ', 'n', '0', false,
+                         'N/A', 'n/a', 'NA', 'none', 'None', 'null', 'nil', '-', '--', 'off', '  ']) expect(isFlagSet(v)).toBe(false);
+    });
+});
+
+describe('localFlightDate (the pilot\'s local date of a row)', () => {
+    const withTz = (tz, fn) => {
+        const saved = process.env.TZ;
+        process.env.TZ = tz;
+        try { return fn(); } finally { if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved; }
+    };
+    // A row as createEntry writes it: UTC date, Zulu out time, and the recording's file name (UTC date).
+    const rec = (date, time_out, extra = {}) => ({ date, time_out, csvFilename: `${date.replace(/-/g, '')}_${time_out.replace(/[:Zz]/g, '')}Z.csv`, ...extra });
+    it('a recorded row (UTC date + Zulu out time, as recorded) gets the local date of that instant', () => {
+        withTz('America/Chicago', () => {
+            expect(localFlightDate(rec('2025-02-01', '01:00Z'))).toBe('2025-01-31'); // 7 pm CST Jan 31
+            expect(localFlightDate(rec('2025-02-01', '0100z'))).toBe('2025-01-31');
+            expect(localFlightDate(rec('2025-02-01', '18:00Z'))).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-01-01', '03:00Z'))).toBe('2024-12-31'); // year boundary
+            // A recording renamed to YYYYMMDD_DEP-DEST.csv keeps the UTC date in its name.
+            expect(localFlightDate({ date: '2025-02-01', time_out: '01:00Z', csvFilename: '20250201_KAAA-KBBB.csv' })).toBe('2025-01-31');
+        });
+        withTz('Pacific/Auckland', () => {
+            expect(localFlightDate(rec('2025-01-31', '12:00Z'))).toBe('2025-02-01'); // ahead of UTC
+        });
+    });
+    it('a date the pilot edited, or a row not recorded on this tablet, keeps its date (no day-early shift)', () => {
+        withTz('America/Chicago', () => {
+            // Recorded 2025-08-02 00:00Z (Aug 1, 7 pm CDT); the pilot corrected the date to 2025-08-01.
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: '20250802_0000Z.csv' })).toBe('2025-08-01');
+            // Manual entry typed with a local date and a Zulu time: no recording file.
+            expect(localFlightDate({ date: '2025-08-01', time_out: '0000Z', source: 'manual' })).toBe('2025-08-01');
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: null })).toBe('2025-08-01');
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: 'notes.csv' })).toBe('2025-08-01');
+        });
+    });
+    it('keeps the date without an explicit Z time, for ForeFlight imports, and for bad input', () => {
+        withTz('America/Chicago', () => {
+            expect(localFlightDate(rec('2025-02-01', '01:00Z', { time_out: '01:00' }))).toBe('2025-02-01'); // out time edited to local
+            expect(localFlightDate({ date: '2025-02-01', csvFilename: '20250201_0100Z.csv' })).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-02-01', '01:00Z', { source: 'foreflight' }))).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-02-01', '25:00Z'))).toBe('2025-02-01');
+            expect(localFlightDate({ date: '2025-02-30', time_out: '01:00Z', csvFilename: '20250230_0100Z.csv' })).toBe('2025-02-30'); // no roll-over
+            expect(localFlightDate({ date: 'garbage', time_out: '01:00Z' })).toBe('garbage');
+            expect(localFlightDate({ date: '', time_out: '01:00Z' })).toBe('');
+        });
     });
 });
 
@@ -105,6 +150,9 @@ describe('compute', () => {
         const later = compute([e('2026-12-01', SIX, 1), e('2026-09-10', ['A'], 1, 'TRUE'), ...lapsed], '2026-12-15');
         expect(later).toMatchObject({ status: 'current', limitedBy: 'approaches', currentThrough: '2027-06-30' });
     });
+    it('a placeholder ipc such as N/A is not an IPC', () => {
+        expect(compute([e('2026-07-15', [], 0, 'N/A')], '2026-12-17').status).toBe('none');
+    });
     it('an IPC alone (no approaches or holds) gives six calendar months', () => {
         expect(compute([e('2026-07-15', [], 0, 'TRUE')], '2026-12-17')).toMatchObject({ status: 'current', currentThrough: '2027-01-31', limitedBy: 'ipc' });
         expect(compute([e('2026-06-10', [], 0, 'TRUE')], '2026-12-17')).toMatchObject({ status: 'current', currentThrough: '2026-12-31' });
@@ -132,15 +180,6 @@ describe('compute', () => {
     it('empty or missing logbook', () => {
         expect(compute([], '2026-12-03')).toMatchObject({ status: 'none', approachesInLookback: 0 });
         expect(compute(undefined, '2026-12-03').status).toBe('none');
-    });
-    it('latest: rows dated after local today but not after `latest` count (UTC-dated evening flight)', () => {
-        const rows = [e('2026-12-18', SIX, 1)];
-        expect(compute(rows, '2026-12-17').status).toBe('none'); // future-dated without `latest`
-        const r = compute(rows, '2026-12-17', { latest: '2026-12-18' });
-        expect(r).toMatchObject({ status: 'current', currentThrough: '2027-06-30', approachesInLookback: 6, lookbackStart: '2026-06-01' });
-        // Still future-dated beyond `latest`; a `latest` before today changes nothing.
-        expect(compute([e('2026-12-19', SIX, 1)], '2026-12-17', { latest: '2026-12-18' }).status).toBe('none');
-        expect(compute([e('2026-12-17', SIX, 1)], '2026-12-17', { latest: '2026-12-01' }).status).toBe('current');
     });
     it('rejects a bad today', () => {
         expect(() => compute([], 'nope')).toThrow();

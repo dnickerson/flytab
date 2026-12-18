@@ -4,8 +4,12 @@
  * FlyTab — IFR currency (14 CFR 61.57(c)/(d)) from logbook entries.
  *
  * A port of flywhere's lib/logbook/currency.ts (flywhere PR #171). Keep the two in step:
- * the same rules and the same answers for the same logbook. The one addition is
- * compute()'s `opts.latest` (see there); flywhere's version has no such option.
+ * the same rules and the same answers for the same logbook. Differences, both FlyTab-side:
+ *  - localFlightDate(): before v13.57 the tablet stamped a recorded flight with its UTC date (with a
+ *    Zulu out time, "01:00Z"); the Logbook converts such rows, while still as recorded, to the pilot's
+ *    local date before compute(), so an evening flight is not counted in the next day's (or month's)
+ *    calendar month. From v13.57 createEntry stores the local date.
+ *  - isFlagSet() treats placeholders such as "N/A", "none", "-" as not set.
  *
  * Everything works on 'YYYY-MM-DD' strings and calendar-month indexes, never on Date
  * arithmetic, so the result does not depend on the tablet's time zone.
@@ -99,23 +103,81 @@ const IfrCurrency = (() => {
         return total;
     }
 
-    /** True for a logged boolean-ish endorsement field ("TRUE", "x", a note) — not "", "FALSE", "0". */
+    // Values of a free-text endorsement field (flight_review, ipc) that mean "not done".
+    const NOT_SET = new Set(['', 'false', 'f', '0', 'no', 'n', 'none', 'n/a', 'na', 'null', 'nil', '-', '--', 'off']);
+
+    /**
+     * True for a logged boolean-ish endorsement field ("TRUE", "x", a note such as "BFR w/ CFI");
+     * false for blanks, FALSE/0/no and placeholders ("N/A", "none", "-"). flywhere stores these
+     * fields as free text, so anything else typed there counts.
+     */
     function isFlagSet(v) {
         if (v === true) return true;
-        const s = String(v ?? '').trim().toLowerCase();
-        return s !== '' && s !== 'false' && s !== '0' && s !== 'no';
+        if (v === false || v === null || v === undefined) return false;
+        return !NOT_SET.has(String(v).trim().toLowerCase());
+    }
+
+    const ZULU_TIME_RE = /^(\d{1,2}):?(\d{2})\s*z$/i;
+
+    // The recorder's file name starts with the UTC date of the recording's start: YYYYMMDD_...
+    const CSV_DATE_RE = /^(\d{4})(\d{2})(\d{2})_/;
+
+    /**
+     * The real start of a flight recorded on this tablet (createEntry), or null. Such a row has a Zulu
+     * out time ("01:30Z") and its recording's file name (csvFilename, kept on the tablet) starts with
+     * the UTC date of the start (YYYYMMDD_...), so the two give the instant. ForeFlight imports never count.
+     *  - From v13.57 createEntry stores the local date and `date_basis: 'local'`: that date is the
+     *    pilot's, whatever zone the tablet is in now. It is within a day of the UTC date; a date further
+     *    off was edited and is not tied to the file.
+     *  - Before, the date was the UTC date: such a row (no marker) is accepted when its date is the
+     *    file's (as recorded) or the local date of the start in the current zone (corrected to local),
+     *    and localDate is worked out in the current zone.
+     * @returns {{utc: string, localDate: string}|null}  utc: 'YYYY-MM-DDTHH:MM'
+     */
+    function recordedUtcStart(entry) {
+        if (!entry || entry.source === 'foreflight') return null;
+        if (!DATE_RE.test(entry.date || '')) return null;
+        const date = String(entry.date).slice(0, 10);
+        const f = CSV_DATE_RE.exec(typeof entry.csvFilename === 'string' ? entry.csvFilename : '');
+        if (!f) return null;
+        const fileDate = `${f[1]}-${f[2]}-${f[3]}`;
+        const fmi = monthIndex(fileDate);
+        if (fmi === null || Number(f[3]) < 1 || fileDate > lastOfMonth(fmi)) return null;
+        const t = ZULU_TIME_RE.exec(String(entry.time_out ?? '').trim());
+        if (!t) return null;
+        const hh = Number(t[1]), mm = Number(t[2]);
+        if (hh > 23 || mm > 59) return null;
+        const pad = (n) => String(n).padStart(2, '0');
+        const utc = `${fileDate}T${pad(hh)}:${pad(mm)}`;
+        if (entry.date_basis === 'local') {
+            const off = daysBetween(fileDate, date);
+            return off !== null && Math.abs(off) <= 1 ? { utc, localDate: date } : null;
+        }
+        const localDate = localToday(new Date(Date.UTC(Number(f[1]), Number(f[2]) - 1, Number(f[3]), hh, mm)));
+        if (date !== fileDate && date !== localDate) return null;
+        return { utc, localDate };
     }
 
     /**
-     * @param {Array} entries logbook rows (any order)
-     * @param {string} today  the tablet's local date, YYYY-MM-DD: sets the lookback and the status
-     * @param {{latest?: string}} [opts]  `latest`: the newest row date still counted (default: today).
-     *   FlyTab stamps recorded flights with a UTC date, which on a US evening is already tomorrow
-     *   locally; the Logbook passes the later of the local and UTC date so such a flight counts at once.
-     *   Rows after `latest` are future-dated and ignored.
+     * The pilot's local date for a logbook row. A recorded row (recordedUtcStart) gets the local date
+     * of its start: 7 pm Central on Jan 31, stored before v13.57 as 2025-02-01 / 01:00Z, is 2025-01-31.
+     * Any other row keeps its date (a date the pilot entered or edited, a manual entry, a ForeFlight
+     * import, a row recorded on another tablet). A malformed date is returned as it was.
      */
-    function compute(entries, today = localToday(), opts = {}) {
-        const latest = opts.latest && opts.latest > today ? opts.latest : today;
+    function localFlightDate(entry) {
+        const raw = entry ? entry.date : undefined;
+        if (!DATE_RE.test(raw || '')) return raw;
+        const r = recordedUtcStart(entry);
+        return r ? r.localDate : String(raw).slice(0, 10);
+    }
+
+    /**
+     * @param {Array} entries logbook rows (any order), dated in the pilot's local calendar
+     *   (see localFlightDate)
+     * @param {string} today  the local date, YYYY-MM-DD: sets the lookback and the status.
+     *   Rows dated after it are future-dated and ignored.
+     */
+    function compute(entries, today = localToday()) {
         const todayMi = monthIndex(today);
         if (todayMi === null) throw new Error(`IfrCurrency.compute: bad today "${today}"`);
         const lookbackMi = todayMi - 6;
@@ -123,7 +185,7 @@ const IfrCurrency = (() => {
 
         // Oldest first; ignore malformed and future-dated rows.
         const rows = (entries || [])
-            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= latest)
+            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= today)
             .map(e => ({
                 date: String(e.date).slice(0, 10),
                 mi: monthIndex(e.date),
@@ -213,7 +275,7 @@ const IfrCurrency = (() => {
         };
     }
 
-    return { monthIndex, firstOfMonth, lastOfMonth, endOfCalendarMonthsAfter, localToday, daysBetween, countApproaches, isFlagSet, compute };
+    return { monthIndex, firstOfMonth, lastOfMonth, endOfCalendarMonthsAfter, localToday, daysBetween, countApproaches, isFlagSet, recordedUtcStart, localFlightDate, compute };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {
