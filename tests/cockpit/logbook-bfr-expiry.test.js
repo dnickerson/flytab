@@ -88,7 +88,7 @@ describe('Logbook currency tab — Flight Review expiry', () => {
     });
     it('a review recorded on the tablet in the evening counts on its local date', async () => {
         // 2025-01-31 19:00 in New York is stored as 2025-02-01 / 00:00Z: the review month is January.
-        const s = await flightReview([{ date: '2025-02-01', time_out: '00:00Z', flight_review: 'TRUE' }], '2026-12-17');
+        const s = await flightReview([{ date: '2025-02-01', time_out: '00:00Z', csvFilename: '20250201_0000Z.csv', flight_review: 'TRUE' }], '2026-12-17');
         expect(s).toContain('Last BFR|2025-01-31');
         expect(s).toContain('BFR Expires|2027-01-31');
     });

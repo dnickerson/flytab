@@ -56,14 +56,14 @@ describe('index.html', () => {
 describe('Logbook currency tab — IFR section', () => {
     it('counts a flight recorded this evening (stored with tomorrow\'s UTC date) on today\'s local date', async () => {
         // 2026-12-17 20:30 in New York = 2026-12-18 01:30Z; createEntry stores 2026-12-18 / 01:30Z.
-        const s = await ifrSectionAt('2026-12-18T01:30:00Z', [{ date: '2026-12-18', time_out: '01:30Z', ...row(6, 1) }]);
+        const s = await ifrSectionAt('2026-12-18T01:30:00Z', [{ date: '2026-12-18', time_out: '01:30Z', csvFilename: '20261218_0130Z.csv', ...row(6, 1) }]);
         expect(s).toContain('6 of 6 |CURRENT');
         expect(s).toContain('IFR Current Through|2027-06-30');
     });
     it('month end: an evening flight on Jan 31 (stored as Feb 1 UTC) counts in January, not February', async () => {
         process.env.TZ = 'America/Chicago';
         try {
-            const flight = [{ date: '2025-02-01', time_out: '01:00Z', ...row(6, 1) }]; // 19:00 CST Jan 31
+            const flight = [{ date: '2025-02-01', time_out: '01:00Z', csvFilename: '20250201_0100Z.csv', ...row(6, 1) }]; // 19:00 CST Jan 31
             const atFlight = await ifrSectionAt('2025-02-01T01:30:00Z', flight);
             expect(atFlight).toContain('IFR Current Through|2025-07-31');
             // On Aug 31 the pilot is in the grace period, not current.
@@ -78,7 +78,7 @@ describe('Logbook currency tab — IFR section', () => {
         try {
             // Current through 2025-01-31 (tasks in July 2024), grace through 2025-07-31; the regaining flight
             // is 19:00 CDT on 2025-07-31, stored as 2025-08-01 / 00:00Z.
-            const rows = [{ date: '2024-07-10', ...row(6, 1) }, { date: '2025-08-01', time_out: '00:00Z', ...row(6, 1) }];
+            const rows = [{ date: '2024-07-10', ...row(6, 1) }, { date: '2025-08-01', time_out: '00:00Z', csvFilename: '20250801_0000Z.csv', ...row(6, 1) }];
             const s = await ifrSectionAt('2025-08-01T01:00:00Z', rows);
             expect(s).toContain('IFR Current Through|2026-01-31');
             expect(s).not.toContain('IPC REQUIRED');
@@ -127,6 +127,21 @@ describe('Logbook currency tab — IFR section', () => {
         const s = await ifrSection([{ date: '2025-01-10', ...row(6, 1) }]);
         expect(s).toContain('IPC REQUIRED');
         expect(s).not.toContain('Regain Without IPC By');
+    });
+    it('a recorded date the pilot corrected to local is not shifted a day earlier (would wrongly regain)', async () => {
+        process.env.TZ = 'America/Chicago';
+        try {
+            // Grace ends 2025-07-31. Flight Aug 1, 7 pm CDT, recorded as 2025-08-02 / 00:00Z; the pilot
+            // edited the date to 2025-08-01. That is after grace: IPC REQUIRED, not current.
+            const rows = [{ date: '2024-07-10', ...row(6, 1) },
+                          { date: '2025-08-01', time_out: '00:00Z', csvFilename: '20250802_0000Z.csv', ...row(6, 1) }];
+            const s = await ifrSectionAt('2025-08-02T15:00:00Z', rows);
+            expect(s).toContain('IPC REQUIRED');
+            expect(s).not.toContain('IFR Current Through');
+            // Same flight typed manually with a local date and a Zulu time.
+            const manual = await ifrSectionAt('2025-08-02T15:00:00Z', [rows[0], { date: '2025-08-01', time_out: '0000Z', source: 'manual', ...row(6, 1) }]);
+            expect(manual).toContain('IPC REQUIRED');
+        } finally { process.env.TZ = 'America/New_York'; }
     });
     it('tasks flown after the grace period ran out do not read CURRENT (61.57(d): IPC first)', async () => {
         const s = await ifrSection([{ date: '2024-01-10', ...row(6, 1) }, { date: '2026-11-10', ...row(6, 1) }], '2026-11-15');

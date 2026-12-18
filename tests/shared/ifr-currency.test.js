@@ -71,24 +71,38 @@ describe('localFlightDate (the pilot\'s local date of a row)', () => {
         process.env.TZ = tz;
         try { return fn(); } finally { if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved; }
     };
-    it('a tablet row (UTC date + Zulu out time) gets the local date of that instant', () => {
+    // A row as createEntry writes it: UTC date, Zulu out time, and the recording's file name (UTC date).
+    const rec = (date, time_out, extra = {}) => ({ date, time_out, csvFilename: `${date.replace(/-/g, '')}_${time_out.replace(/[:Zz]/g, '')}Z.csv`, ...extra });
+    it('a recorded row (UTC date + Zulu out time, as recorded) gets the local date of that instant', () => {
         withTz('America/Chicago', () => {
-            expect(localFlightDate({ date: '2025-02-01', time_out: '01:00Z' })).toBe('2025-01-31'); // 7 pm CST Jan 31
-            expect(localFlightDate({ date: '2025-02-01', time_out: '0100z' })).toBe('2025-01-31');
-            expect(localFlightDate({ date: '2025-02-01', time_out: '18:00Z' })).toBe('2025-02-01');
-            expect(localFlightDate({ date: '2025-01-01', time_out: '03:00Z' })).toBe('2024-12-31'); // year boundary
+            expect(localFlightDate(rec('2025-02-01', '01:00Z'))).toBe('2025-01-31'); // 7 pm CST Jan 31
+            expect(localFlightDate(rec('2025-02-01', '0100z'))).toBe('2025-01-31');
+            expect(localFlightDate(rec('2025-02-01', '18:00Z'))).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-01-01', '03:00Z'))).toBe('2024-12-31'); // year boundary
+            // A recording renamed to YYYYMMDD_DEP-DEST.csv keeps the UTC date in its name.
+            expect(localFlightDate({ date: '2025-02-01', time_out: '01:00Z', csvFilename: '20250201_KAAA-KBBB.csv' })).toBe('2025-01-31');
         });
         withTz('Pacific/Auckland', () => {
-            expect(localFlightDate({ date: '2025-01-31', time_out: '12:00Z' })).toBe('2025-02-01'); // ahead of UTC
+            expect(localFlightDate(rec('2025-01-31', '12:00Z'))).toBe('2025-02-01'); // ahead of UTC
+        });
+    });
+    it('a date the pilot edited, or a row not recorded on this tablet, keeps its date (no day-early shift)', () => {
+        withTz('America/Chicago', () => {
+            // Recorded 2025-08-02 00:00Z (Aug 1, 7 pm CDT); the pilot corrected the date to 2025-08-01.
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: '20250802_0000Z.csv' })).toBe('2025-08-01');
+            // Manual entry typed with a local date and a Zulu time: no recording file.
+            expect(localFlightDate({ date: '2025-08-01', time_out: '0000Z', source: 'manual' })).toBe('2025-08-01');
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: null })).toBe('2025-08-01');
+            expect(localFlightDate({ date: '2025-08-01', time_out: '00:00Z', csvFilename: 'notes.csv' })).toBe('2025-08-01');
         });
     });
     it('keeps the date without an explicit Z time, for ForeFlight imports, and for bad input', () => {
         withTz('America/Chicago', () => {
-            expect(localFlightDate({ date: '2025-02-01', time_out: '01:00' })).toBe('2025-02-01');
-            expect(localFlightDate({ date: '2025-02-01' })).toBe('2025-02-01');
-            expect(localFlightDate({ date: '2025-02-01', time_out: '01:00Z', source: 'foreflight' })).toBe('2025-02-01');
-            expect(localFlightDate({ date: '2025-02-01T00:00:00', time_out: '25:00Z' })).toBe('2025-02-01');
-            expect(localFlightDate({ date: '2025-02-30', time_out: '01:00Z' })).toBe('2025-02-30'); // no roll-over
+            expect(localFlightDate(rec('2025-02-01', '01:00Z', { time_out: '01:00' }))).toBe('2025-02-01'); // out time edited to local
+            expect(localFlightDate({ date: '2025-02-01', csvFilename: '20250201_0100Z.csv' })).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-02-01', '01:00Z', { source: 'foreflight' }))).toBe('2025-02-01');
+            expect(localFlightDate(rec('2025-02-01', '25:00Z'))).toBe('2025-02-01');
+            expect(localFlightDate({ date: '2025-02-30', time_out: '01:00Z', csvFilename: '20250230_0100Z.csv' })).toBe('2025-02-30'); // no roll-over
             expect(localFlightDate({ date: 'garbage', time_out: '01:00Z' })).toBe('garbage');
             expect(localFlightDate({ date: '', time_out: '01:00Z' })).toBe('');
         });

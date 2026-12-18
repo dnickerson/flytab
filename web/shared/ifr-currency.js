@@ -6,8 +6,8 @@
  * A port of flywhere's lib/logbook/currency.ts (flywhere PR #171). Keep the two in step:
  * the same rules and the same answers for the same logbook. Differences, both FlyTab-side:
  *  - localFlightDate(): the tablet stamps a recorded flight with its UTC date and a Zulu out time
- *    ("01:00Z"); the Logbook converts such rows to the pilot's local date before compute(), so an
- *    evening flight is not counted in the next day's (or month's) calendar month.
+ *    ("01:00Z"); the Logbook converts such rows, while still as recorded, to the pilot's local date
+ *    before compute(), so an evening flight is not counted in the next day's (or month's) calendar month.
  *  - isFlagSet() treats placeholders such as "N/A", "none", "-" as not set.
  *
  * Everything works on 'YYYY-MM-DD' strings and calendar-month indexes, never on Date
@@ -118,12 +118,18 @@ const IfrCurrency = (() => {
 
     const ZULU_TIME_RE = /^(\d{1,2}):?(\d{2})\s*z$/i;
 
+    // The recorder's file name starts with the UTC date of the recording's start: YYYYMMDD_...
+    const CSV_DATE_RE = /^(\d{4})(\d{2})(\d{2})_/;
+
     /**
-     * The pilot's local date for a logbook row. A row recorded on the tablet carries the UTC date of
-     * its start and a Zulu out time ("01:00Z"): that pair is one instant, converted here to the
-     * tablet's local date (7 pm Central on Jan 31 is stored as 2025-02-01 / 01:00Z -> 2025-01-31).
-     * Rows without an explicit "Z" out time, and ForeFlight imports (their date is already the
-     * pilot's), keep their date. A malformed date is returned as it was.
+     * The pilot's local date for a logbook row. A row recorded on the tablet (createEntry) carries the
+     * UTC date of its start and a Zulu out time ("01:00Z"): that pair is one instant, converted here to
+     * the tablet's local date (7 pm Central on Jan 31 is stored as 2025-02-01 / 01:00Z -> 2025-01-31).
+     * Only a row still as recorded is converted: its date equals the UTC date in its recording's file
+     * name (csvFilename, kept on the tablet) and its out time ends in "Z". A date the pilot edited (on
+     * the tablet or flywhere.app), a manual entry, a ForeFlight import, or a row with no recording file
+     * on this tablet keeps its date: converting a date that is already local would move it a day early.
+     * A malformed date is returned as it was.
      */
     function localFlightDate(entry) {
         const raw = entry ? entry.date : undefined;
@@ -131,6 +137,8 @@ const IfrCurrency = (() => {
         if (!m) return raw;
         const date = String(raw).slice(0, 10);
         if (entry.source === 'foreflight') return date;
+        const f = CSV_DATE_RE.exec(typeof entry.csvFilename === 'string' ? entry.csvFilename : '');
+        if (!f || `${f[1]}-${f[2]}-${f[3]}` !== date) return date;
         const t = ZULU_TIME_RE.exec(String(entry.time_out ?? '').trim());
         if (!t) return date;
         const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
