@@ -930,7 +930,7 @@ With nothing tracked, FUEL@DEST shows **—** rather than a projection from full
 
 - **FULL THR · max N%** — that power can't be reached at that RPM and altitude even at full throttle; *N* is the most you will get there (rounded down).
 - **~ before the number, in brown** — the sea-level part of the chart stops at 17 in. MP; that cell extends the chart's straight sea-level line below 17 in. to get there. Treat it as a little less certain. It shows up at higher altitudes and low power.
-- **BELOW CHART / OFF CHART** — the power or altitude is outside what the chart covers; no number is given.
+- **BELOW CHART / OFF CHART** — a safeguard: the power or altitude would be outside what the chart covers, so no number is given. Within the entry limits below it should not appear.
 - With an altitude or OAT missing or out of range (0–20,000 ft, −60 to 130 °F) the table is hidden and a message says what to fix.
 
 **Where the numbers come from.** Lycoming curve 13358, *Sea Level and Altitude Performance*, for the O-360-A1A (180 HP, 8.5:1) — Figure 3-42 of the Lycoming O-360 Operator's Manual, P/N 60297-12 — worked by the procedure printed on the chart: sea-level horsepower for the RPM and MP, full-throttle horsepower at altitude, a straight line between them for your altitude, then the chart's temperature correction (about 1 % per 10 °F from standard). The chart is a graph, so its lines were read off a scan of it; that reading is good to about ±1 % power. % power is of the rated 180 HP.
@@ -938,10 +938,10 @@ With nothing tracked, FUEL@DEST shows **—** rather than a projection from full
 **Things to know.**
 
 - **The chart is for best-power mixture.** Leaned to best economy or lean of peak, the same MP and RPM give *less* power than the table says.
-- **OAT stands in for the inlet air temperature** the chart's correction asks for; the page has no carburetor inlet temperature to use.
+- **OAT stands in for the inlet air temperature** the chart's correction asks for; the page has no carburetor inlet temperature to use. **With carb heat on** the inlet air is warmer than OAT, so the engine makes less power than the table says.
 - **2300 and 2500 RPM are not shown** because the chart has no lines for them; nothing is interpolated between RPM lines.
 - This page has not been compared with an RV-9A POH power table. Cross-check it against yours.
-- It is separate from the **% POWER** reading on the ENG page, which comes from the engine monitor. When the engine monitor thinks the mixture is lean of peak, that reading is worked out from fuel flow, so it is affected by a bad fuel-flow sender; this page is not.
+- It is separate from the **% POWER** reading on the ENG page, which comes from the engine monitor. The engine monitor decides whether the mixture is lean of peak from fuel flow, and when it is, works the reading out from fuel flow too, so a bad fuel-flow sender affects it; this page is not affected.
 
 ### Fuel on the Weight & Balance page
 
