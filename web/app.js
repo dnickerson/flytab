@@ -3,7 +3,7 @@
  * Android Capacitor cockpit app. All data local. Pi for live telemetry only.
  */
 
-const FLYTAB_VERSION = 'v13.58';
+const FLYTAB_VERSION = 'v13.60';
 
 // === Diagnostic Logger (ring buffer in localStorage) ==========
 // Kept in memory and saved at most every FLUSH_MS (errors at once). Every log()
@@ -919,6 +919,14 @@ class FlyTabApp {
         if (typeof WbOverlay !== 'undefined') {
             this.wbOverlay = new WbOverlay(document.body);
         }
+        // Power by MP / RPM (MORE drawer): MP to set for a % power from altimeter, altitude and OAT, Lycoming
+        // curve 13358. No fuel flow, no live data.
+        this._guard('Power chart', () => {
+            if (typeof PowerChartPanel !== 'undefined' && typeof PowerChart !== 'undefined'
+                    && typeof AirspeedLimits !== 'undefined') {
+                this.powerChart = new PowerChartPanel(document.body);
+            }
+        });
         // Vne / Va pill on the map, under the engine box (created above), and the card it
         // opens: TAS-limited Vne as KIAS from altimeter/altitude/OAT, Va for the saved W&B weights.
         this._guard('Vne pill', () => {
@@ -1307,6 +1315,7 @@ class FlyTabApp {
                 layerPanel: this.layerPanel,
                 everywhereSearch: this.everywhereSearch,
                 wbOverlay: this.wbOverlay,
+                powerChart: this.powerChart,
                 fisbWeather: this.fisbWeather,
             });
             this.tabBar.init();

@@ -373,6 +373,7 @@ Opens a right-side drawer with infrequently used actions, organized in three sec
 | **Timer** | Floating countdown/count-up overlay — stays visible over any tab. Use for holding, approach timing, or any en-route interval. Tap again to dismiss without losing state. |
 | **Approach Charts** | Georeferenced approach plates overlaid on the map |
 | **Radar (CONUS)** | Full-screen CONUS NEXRAD view centered on ownship. Tap **Recenter on me** to return to ownship position after panning. A badge shows the data source and age (e.g. *FIS-B · CONUS · 4 min*). Use the play/scrub loop at the bottom to animate up to ~55 minutes of history and gauge storm movement. The main map shows the higher-resolution Regional product (with the CONUS mosaic drawn underneath where Regional coverage ends); this page shows the full CONUS mosaic for situational awareness at a wider scale. |
+| **Power by MP/RPM** | Manifold pressure to set for 75–50 % power at 2200, 2400 and 2600 RPM, from the altimeter setting, altitude and OAT you type in. Works without fuel flow and without any live data — see *Power by MP / RPM* |
 | **Engine ML** | Opens the real-time ML anomaly monitor |
 | **Stratux Status** | Opens the Stratux web interface in a browser |
 
@@ -918,6 +919,29 @@ Tapping **DEST** or **ETE** on the instrument strip opens the power tradeoff pan
 The panel footer says which rows the data claim covers: "Measured rows: 47+ actual flight data points · ~ rows are ESTIMATES — no flight data, TAS and GPH interpolated". It previously read "Based on 47+ actual flight data points" with no qualification, which claimed measured data for the whole table including the two rows that had none. The estimated rows are kept rather than removed — they are real power settings you can fly, and having a rough number is better than having none, as long as you know which it is.
 
 With nothing tracked, FUEL@DEST shows **—** rather than a projection from full tanks. A stale tank state is shown but marked with a trailing **?** and never left uncoloured. The colour bands are amber at 12 gallons, deeper amber at 8, and red at 4 — the 8 and 4 figures are the same thresholds every other fuel display uses, set in `cockpit-config.json`. Those colours previously did not render at all, so a 2-gallon arrival looked exactly like a 25-gallon one.
+
+### Power by MP / RPM
+
+**MORE → Power by MP/RPM** gives the manifold pressure to set for a chosen % power, so you can set power without the fuel-flow reading (for example while the fuel-flow sender is unreliable). It uses nothing live — no fuel flow, no engine monitor, no GPS, no network — so it works the same on the ground and in the air.
+
+**What you enter.** What the cockpit shows: the **altimeter** setting (inHg), the **altitude** as indicated (ft) and the **OAT** (°F). FlyTab works out the pressure altitude from the first two, the same way the Vne / Va card does. The **−.01 / +.01**, **−500 / +500** and **−5 / +5** buttons step the values; an empty altimeter steps from 29.92, an empty altitude from 0 ft and an empty OAT from the standard temperature for the pressure altitude. Your last entries are kept (separately from the Vne / Va card's). The line under the entries shows the **pressure altitude** used, the standard temperature there and how far your OAT is from it (ISA ±).
+
+**What it shows.** A table with a row for each of 75, 70, 65, 60, 55 and 50 % power and a column for each of 2200, 2400 and 2600 RPM. Each cell is the manifold pressure to set, in inches of mercury, to 0.1 in. Set the RPM first, then the MP from the table.
+
+- **FULL THR · max N%** — that power can't be reached at that RPM and altitude even at full throttle; *N* is the most you will get there (rounded down).
+- **~ before the number, in brown** — the sea-level part of the chart stops at 17 in. MP; that cell extends the chart's straight sea-level line below 17 in. to get there. Treat it as a little less certain. It shows up at higher altitudes and low power.
+- **BELOW CHART / OFF CHART** — a safeguard: the power or altitude would be outside what the chart covers, so no number is given. Within the entry limits below it should not appear.
+- With an entry missing or out of range (altimeter 27.5–31.5 inHg, altitude −1,000 to 20,000 ft, OAT −60 to 130 °F) the table is hidden and a message says what to fix. The pressure altitude must also be 0–20,000 ft: on the ground at a low field with a high altimeter setting it can be below sea level, and the page then says so instead of giving numbers.
+
+**Where the numbers come from.** Lycoming curve 13358, *Sea Level and Altitude Performance*, for the O-360-A1A (180 HP, 8.5:1) — Figure 3-42 of the Lycoming O-360 Operator's Manual, P/N 60297-12 — worked by the procedure printed on the chart: sea-level horsepower for the RPM and MP, full-throttle horsepower at altitude, a straight line between them for your altitude, then the chart's temperature correction (about 1 % per 10 °F from standard). The chart is a graph, so its lines were read off a scan of it; that reading is good to about ±1 % power. % power is of the rated 180 HP.
+
+**Things to know.**
+
+- **The chart is for best-power mixture.** Leaned to best economy or lean of peak, the same MP and RPM give *less* power than the table says.
+- **OAT stands in for the inlet air temperature** the chart's correction asks for; the page has no carburetor inlet temperature to use. **With carb heat on** the inlet air is warmer than OAT, so the engine makes less power than the table says.
+- **2300 and 2500 RPM are not shown** because the chart has no lines for them; nothing is interpolated between RPM lines.
+- This page has not been compared with an RV-9A POH power table. Cross-check it against yours.
+- It is separate from the **% POWER** reading on the ENG page, which comes from the engine monitor. The engine monitor decides whether the mixture is lean of peak from fuel flow, and when it is, works the reading out from fuel flow too, so a bad fuel-flow sender affects it; this page is not affected.
 
 ### Fuel on the Weight & Balance page
 
