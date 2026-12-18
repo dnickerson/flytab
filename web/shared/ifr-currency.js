@@ -4,7 +4,8 @@
  * FlyTab — IFR currency (14 CFR 61.57(c)/(d)) from logbook entries.
  *
  * A port of flywhere's lib/logbook/currency.ts (flywhere PR #171). Keep the two in step:
- * the same rules and the same answers for the same logbook.
+ * the same rules and the same answers for the same logbook. The one addition is
+ * compute()'s `opts.latest` (see there); flywhere's version has no such option.
  *
  * Everything works on 'YYYY-MM-DD' strings and calendar-month indexes, never on Date
  * arithmetic, so the result does not depend on the tablet's time zone.
@@ -105,7 +106,16 @@ const IfrCurrency = (() => {
         return s !== '' && s !== 'false' && s !== '0' && s !== 'no';
     }
 
-    function compute(entries, today = localToday()) {
+    /**
+     * @param {Array} entries logbook rows (any order)
+     * @param {string} today  the tablet's local date, YYYY-MM-DD: sets the lookback and the status
+     * @param {{latest?: string}} [opts]  `latest`: the newest row date still counted (default: today).
+     *   FlyTab stamps recorded flights with a UTC date, which on a US evening is already tomorrow
+     *   locally; the Logbook passes the later of the local and UTC date so such a flight counts at once.
+     *   Rows after `latest` are future-dated and ignored.
+     */
+    function compute(entries, today = localToday(), opts = {}) {
+        const latest = opts.latest && opts.latest > today ? opts.latest : today;
         const todayMi = monthIndex(today);
         if (todayMi === null) throw new Error(`IfrCurrency.compute: bad today "${today}"`);
         const lookbackMi = todayMi - 6;
@@ -113,7 +123,7 @@ const IfrCurrency = (() => {
 
         // Oldest first; ignore malformed and future-dated rows.
         const rows = (entries || [])
-            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= today)
+            .filter(e => e && monthIndex(e.date) !== null && String(e.date).slice(0, 10) <= latest)
             .map(e => ({
                 date: String(e.date).slice(0, 10),
                 mi: monthIndex(e.date),

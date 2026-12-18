@@ -1206,9 +1206,11 @@ class Logbook {
         const lastBfr = entries.find(e => e.flight_review)?.date || null;
 
         // IFR currency (14 CFR 61.57(c)/(d)) by calendar months — see web/shared/ifr-currency.js
-        const ifr = IfrCurrency.compute(entries);
-        const lastIpc = ifr.lastIpcDate;
         const today = IfrCurrency.localToday();
+        // Recorded flights are dated in UTC (createEntry): on a US evening that is already tomorrow locally.
+        const utcToday = new Date().toISOString().slice(0, 10);
+        const ifr = IfrCurrency.compute(entries, today, { latest: utcToday });
+        const lastIpc = ifr.lastIpcDate;
         const ifrCurrent = ifr.status === 'current';
         // An IPC that sets the currency date satisfies the approach and hold requirements too.
         const ipcResets = ifrCurrent && ifr.limitedBy === 'ipc';

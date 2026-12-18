@@ -133,6 +133,15 @@ describe('compute', () => {
         expect(compute([], '2026-12-03')).toMatchObject({ status: 'none', approachesInLookback: 0 });
         expect(compute(undefined, '2026-12-03').status).toBe('none');
     });
+    it('latest: rows dated after local today but not after `latest` count (UTC-dated evening flight)', () => {
+        const rows = [e('2026-12-18', SIX, 1)];
+        expect(compute(rows, '2026-12-17').status).toBe('none'); // future-dated without `latest`
+        const r = compute(rows, '2026-12-17', { latest: '2026-12-18' });
+        expect(r).toMatchObject({ status: 'current', currentThrough: '2027-06-30', approachesInLookback: 6, lookbackStart: '2026-06-01' });
+        // Still future-dated beyond `latest`; a `latest` before today changes nothing.
+        expect(compute([e('2026-12-19', SIX, 1)], '2026-12-17', { latest: '2026-12-18' }).status).toBe('none');
+        expect(compute([e('2026-12-17', SIX, 1)], '2026-12-17', { latest: '2026-12-01' }).status).toBe('current');
+    });
     it('rejects a bad today', () => {
         expect(() => compute([], 'nope')).toThrow();
     });

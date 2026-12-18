@@ -7,6 +7,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 
+// The UTC-date case below needs a zone that is behind UTC; the other cases are zone-free.
+process.env.TZ = 'America/New_York';
+
 const read = (p) => readFileSync(p, 'utf8');
 globalThis.IfrCurrency = new Function(read('web/shared/ifr-currency.js') + '\nreturn IfrCurrency;')();
 const Logbook = new Function(read('web/cockpit/logbook.js') + '\nreturn Logbook;')();
@@ -32,6 +35,20 @@ const row = (n, holds = 0) => {
 afterEach(() => vi.useRealTimers());
 
 describe('Logbook currency tab — IFR section', () => {
+    it('counts a flight recorded this evening, dated in UTC (tomorrow locally)', async () => {
+        // 2026-12-17 20:30 in New York = 2026-12-18 01:30Z; createEntry stamps the entry 2026-12-18.
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-18T01:30:00Z'));
+        expect(IfrCurrency.localToday()).toBe('2026-12-17'); // guards the zone this case depends on
+        const lb = Object.create(Logbook.prototype);
+        lb._body = { innerHTML: '' };
+        lb.getEntries = async () => [{ date: '2026-12-18', ...row(6, 1) }];
+        await lb._renderCurrency();
+        const text = lb._body.innerHTML.replace(/<[^>]+>/g, '|').replace(/\s+/g, ' ').replace(/(\| ?)+/g, '|');
+        expect(text).toContain('6 of 6 |CURRENT');
+        expect(text).toContain('IFR Current Through|2027-06-30');
+    });
+
     it('counts the whole calendar month, not 182.6 days: 6 approaches + hold on 06-05 are current through 12-31', async () => {
         const s = await ifrSection([{ date: '2026-06-05', ...row(6, 1) }]);
         expect(s).toContain('6 of 6 |CURRENT');
