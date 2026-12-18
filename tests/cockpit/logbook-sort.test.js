@@ -9,6 +9,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 
 global.DiagLog = { log: vi.fn() };
+// index.html loads shared/ifr-currency.js before cockpit/logbook.js (createEntry dates, list order).
+global.IfrCurrency = new Function(readFileSync('web/shared/ifr-currency.js', 'utf8') + '\nreturn IfrCurrency;')();
 const src = readFileSync('web/cockpit/logbook.js', 'utf8');
 const cls = src.match(/^class (\w+)/m)[1];
 const Cls = new Function(src + `\nreturn ${cls};`)();

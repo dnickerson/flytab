@@ -515,14 +515,17 @@ class Logbook {
         // Fall back to filename parsing for manually-created entries.
         let depIcao = flightDetail.depIcao || 'UNKN';
         let destIcao = flightDetail.destIcao || 'UNKN';
-        let dateStr = flightDetail.startTime
-            ? flightDetail.startTime.slice(0, 10)
-            : new Date().toISOString().slice(0, 10);
+        // The pilot's local date of the start (7:30 pm Central on Jan 31 is Jan 31, though 01:30Z is
+        // Feb 1). The out time stays Zulu and the recording's file name keeps the UTC date.
+        const start = flightDetail.startTime ? new Date(flightDetail.startTime) : null;
+        const startOk = start !== null && Number.isFinite(start.getTime());
+        let dateStr = startOk ? IfrCurrency.localToday(start) : IfrCurrency.localToday();
 
         if ((depIcao === 'UNKN' || destIcao === 'UNKN') && csvFilename) {
             const parsed = Logbook.parseFlightFilename(csvFilename);
             if (parsed) {
-                dateStr = parsed.date;
+                // The file name's date is the UTC date of the start: only when there is no start time.
+                if (!startOk) dateStr = parsed.date;
                 if (depIcao === 'UNKN') depIcao = parsed.dep;
                 if (destIcao === 'UNKN') destIcao = parsed.dest;
             }
@@ -871,8 +874,14 @@ class Logbook {
     static compareNewestFirst(a, b) {
         // An entry with no date goes by created_at's day (and its time when it has no out time), not by
         // the whole timestamp, which would sort it above every dated entry that day.
-        const day = (e) => e.date || String(e.created_at || '').slice(0, 10);
+        // A flight recorded on this tablet goes by its real start (UTC), whether its date is stored as
+        // the UTC date (before v13.57) or the local one: an evening flight past 00:00Z stays above that
+        // afternoon's flight. That keeps the order, and the Hobbs carried into a new entry, as before.
+        const rec = (e) => IfrCurrency.recordedUtcStart(e);
+        const day = (e) => { const r = rec(e); return r ? r.utc.slice(0, 10) : (e.date || String(e.created_at || '').slice(0, 10)); };
         const time = (e) => {
+            const r = rec(e);
+            if (r) return r.utc.slice(11);
             // The Out field is free text: "18:09Z", "21:26", or typed "1809".
             const m = String(e.time_out ?? '').match(/^(\d{1,2}):?(\d{2})/)
                 || (!e.date && String(e.created_at || '').match(/T(\d{2}):(\d{2})/));

@@ -1495,7 +1495,11 @@ describe('StickyValveMonitor — days since flight', () => {
         }
     });
 
-    it('daysSinceLastFlight: this aircraft\'s latest dated logbook entry, UTC days', () => {
+    it('daysSinceLastFlight: this aircraft\'s latest dated logbook entry, local days', () => {
+        // Local days: pinned to a US zone, where 15:00Z is the same date (tests/cockpit/logbook-local-date covers evenings).
+        const savedTz = process.env.TZ;
+        process.env.TZ = 'America/Chicago';
+        try {
         const now = Date.UTC(2026, 10, 6, 15, 0);   // 2026-11-06 15:00Z
         const d = StickyValveMonitor.daysSinceLastFlight;
         const e = (date, tail, key = 'aircraft_tail') => ({ date, [key]: tail });
@@ -1507,6 +1511,7 @@ describe('StickyValveMonitor — days since flight', () => {
         expect(d([e('2026-10-01', 'N999XX')], 'N194JT', now)).toBe(null);
         expect(d([e('2026-10-01', 'N194JT')], '', now)).toBe(null);
         expect(d(null, 'N194JT', now)).toBe(null);
+        } finally { if (savedTz === undefined) delete process.env.TZ; else process.env.TZ = savedTz; }
     });
 });
 
