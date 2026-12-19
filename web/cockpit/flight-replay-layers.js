@@ -1,0 +1,191 @@
+/**
+ * Flight debrief replay: recorded traffic, ADS-B radar and METARs (pure; no DOM, Leaflet or fetch).
+ * Parses the lines of a flight's *_traffic.ndjson / *_weather.ndjson files and answers "what was
+ * in effect at replay moment ms". File contents are untrusted: every field is validated here.
+ * Needs the globals FlightReplayData (_distNm) and FisbNexrad (REGIONAL_HOLD_MS, CONUS_HOLD_MS,
+ * _productOf) at call time.
+ */
+class FlightReplayLayers {
+    static TRAFFIC_MAX_AGE_MS = 15000;
+    static WEATHER_MAX_BYTES = 120 * 1048576;
+    static TRAFFIC_MAX_BYTES = 40 * 1048576;
+    static STALL_MS = 15000;
+
+    static _CATS = ['VFR', 'MVFR', 'IFR', 'LIFR'];
+    static _DECODED = ['wind_dir', 'wind_speed', 'wind_gust', 'wind_variable', 'visibility_sm',
+        'visibility_plus', 'ceiling_ft', 'temp_c', 'dewpoint_c', 'altimeter', 'cb_skies', 'observed_at'];
+
+    /** One traffic snapshot line -> { ms, targets } or null. */
+    static parseTrafficLine(line) {
+        let o;
+        try { o = JSON.parse(line); } catch (_) { return null; }
+        if (!o || typeof o !== 'object' || typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null;
+        const targets = [];
+        if (Array.isArray(o.targets)) {
+            for (const t of o.targets) {
+                if (!t || typeof t !== 'object') continue;
+                if (typeof t.icao !== 'string' || !/^[0-9A-F]{6}$/i.test(t.icao)) continue;
+                if (typeof t.lat !== 'number' || typeof t.lon !== 'number'
+                    || !Number.isFinite(t.lat) || !Number.isFinite(t.lon)) continue;
+                const cs = typeof t.cs === 'string' && /^[A-Z0-9-]{1,8}$/i.test(t.cs.trim()) ? t.cs.trim() : '';
+                const hdg = (typeof t.hdg === 'number' && Number.isFinite(t.hdg)) ? ((t.hdg % 360) + 360) % 360 : 0;
+                const altFt = (typeof t.altFt === 'number' && Number.isFinite(t.altFt) && t.altFt !== 0) ? t.altFt : null;
+                targets.push({ icao: t.icao, cs, lat: t.lat, lon: t.lon, altFt, hdg });
+            }
+        }
+        return { ms: o.ts, targets };
+    }
+
+    static newWeather() {
+        return { t0: null, radar: [], metars: new Map(), seen: new Set(), bad: 0 };
+    }
+
+    static _num(v) { return typeof v === 'number' && Number.isFinite(v); }
+
+    /** Adds one weather-file line to w. */
+    static addWeatherLine(w, line) {
+        const isNexrad = line.includes('"type":"nexrad"');
+        const isMetar = !isNexrad && line.includes('"type":"metar"');
+        const isHeader = !isNexrad && !isMetar && line.includes('"version"');
+        if (!isNexrad && !isMetar && !isHeader) {
+            // Other types (notam, pirep, ...) are ignored unparsed. A truncated line is not
+            // recognisable by type, so it only counts as bad when it looks like a cut-off object.
+            const s = line.trim();
+            if (s && !(s.startsWith('{') && s.endsWith('}'))) w.bad++;
+            return;
+        }
+        let o;
+        try { o = JSON.parse(line); } catch (_) { w.bad++; return; }
+        if (!o || typeof o !== 'object') { w.bad++; return; }
+        if (isHeader) {
+            if (o.version === undefined) return; // another type that merely mentions "version"
+            if (FlightReplayLayers._num(o.t0)) w.t0 = o.t0; else w.bad++;
+            return;
+        }
+        if (w.t0 === null || !FlightReplayLayers._num(o.t)) { w.bad++; return; }
+        const ms = (w.t0 + o.t) * 1000;
+        if (isNexrad) {
+            if (!Array.isArray(o.blocks)) return;
+            const blocks = [];
+            for (const b of o.blocks) {
+                if (!b || typeof b !== 'object' || !Array.isArray(b.intensity) || b.intensity.length !== 128) continue;
+                const nums = [b.lat, b.lon, b.h, b.w, b.radarType, b.scale];
+                if (!nums.every(FlightReplayLayers._num) || !(b.h > 0) || !(b.w > 0)) continue;
+                if (!b.intensity.every(FlightReplayLayers._num)) continue;
+                blocks.push({ latN: b.lat, lonW: b.lon, height: b.h, width: b.w,
+                    intensity: Uint8Array.from(b.intensity), radarType: b.radarType, scale: b.scale, received_at: ms });
+            }
+            if (blocks.length) w.radar.push({ ms, blocks });
+            return;
+        }
+        // metar
+        if (typeof o.icao !== 'string' || !/^[A-Z0-9]{3,4}$/.test(o.icao)) return;
+        const key = o.icao + '|' + o.observed_at;
+        if (w.seen.has(key)) return;
+        w.seen.add(key);
+        const cat = FlightReplayLayers._CATS.includes(o.cat) ? o.cat : null;
+        const src = (o.decoded && typeof o.decoded === 'object') ? o.decoded : o;
+        const decoded = {};
+        for (const k of FlightReplayLayers._DECODED) decoded[k] = src[k] !== undefined ? src[k] : (o[k] !== undefined ? o[k] : null);
+        decoded.flight_category = cat;
+        const rec = { ms, icao: o.icao, raw: typeof o.raw === 'string' ? o.raw.slice(0, 1000) : '',
+            observedAt: o.observed_at === undefined ? null : o.observed_at, cat, decoded };
+        let arr = w.metars.get(o.icao);
+        if (!arr) { arr = []; w.metars.set(o.icao, arr); }
+        let i = arr.length;
+        while (i > 0 && arr[i - 1].ms > ms) i--;
+        arr.splice(i, 0, rec);
+    }
+
+    /** Sorts the radar records by ms (stable). */
+    static finishWeather(w) {
+        w.radar = w.radar.map((r, i) => [r, i]).sort((a, b) => a[0].ms - b[0].ms || a[1] - b[1]).map((p) => p[0]);
+        return w;
+    }
+
+    /** Targets of the latest snapshot at or before ms, if no older than TRAFFIC_MAX_AGE_MS. */
+    static trafficAt(snaps, ms) {
+        let lo = 0, hi = snaps.length - 1, found = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (snaps[mid].ms <= ms) { found = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        if (found < 0 || ms - snaps[found].ms > FlightReplayLayers.TRAFFIC_MAX_AGE_MS) return [];
+        return snaps[found].targets;
+    }
+
+    /** Colour and label per target, as the live map does (CockpitMap._trafficColor / _updateTraffic). */
+    static styleTraffic(targets, own, band) {
+        const ownAlt = own && FlightReplayLayers._num(own.altFt) && own.altFt > 0 ? own.altFt : null;
+        const hasPos = own && FlightReplayLayers._num(own.lat) && FlightReplayLayers._num(own.lon);
+        const above = band && FlightReplayLayers._num(band.maxAboveAlt) ? band.maxAboveAlt : Infinity;
+        const below = band && FlightReplayLayers._num(band.maxBelowAlt) ? band.maxBelowAlt : Infinity;
+        const out = [];
+        for (const t of targets) {
+            let color = '#ffffff', altLabel = '';
+            if (ownAlt !== null && t.altFt !== null) {
+                const d = t.altFt - ownAlt;
+                if (d > above || d < -below) continue;
+                altLabel = (d >= 0 ? '+' : '') + Math.round(d);
+                if (hasPos) {
+                    const dist = FlightReplayData._distNm(own.lat, own.lon, t.lat, t.lon);
+                    const ad = Math.abs(d);
+                    if (dist <= 1 && ad <= 500) color = '#ff4444';
+                    else if (dist <= 3 && ad <= 1000) color = '#ffaa00';
+                }
+            }
+            out.push({ icao: t.icao, cs: t.cs, lat: t.lat, lon: t.lon, hdg: t.hdg, color, altLabel });
+        }
+        return out;
+    }
+
+    /** The latest METAR for icao received at or before ms, or null. */
+    static metarAt(w, icao, ms) {
+        const arr = w.metars.get(icao);
+        if (!arr) return null;
+        let lo = 0, hi = arr.length - 1, found = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (arr[mid].ms <= ms) { found = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return found < 0 ? null : arr[found];
+    }
+
+    /** icao -> cat for every station with a report in effect at ms and a known category. */
+    static stationCats(w, ms) {
+        const m = new Map();
+        for (const icao of w.metars.keys()) {
+            const r = FlightReplayLayers.metarAt(w, icao, ms);
+            if (r && r.cat) m.set(icao, r.cat);
+        }
+        return m;
+    }
+}
+
+/** The radar block set in effect at a moment, built incrementally and rebuilt on a backward seek. */
+class FlightReplayRadar {
+    constructor(records) {
+        this._records = records;
+        this._idx = 0;
+        this._lastMs = -Infinity;
+        this._map = new Map(); // key -> block
+    }
+
+    at(ms) {
+        if (ms < this._lastMs) { this._idx = 0; this._map = new Map(); }
+        this._lastMs = ms;
+        let changed = false;
+        while (this._idx < this._records.length && this._records[this._idx].ms <= ms) {
+            for (const b of this._records[this._idx].blocks) {
+                this._map.set(`${FisbNexrad._productOf(b)},${b.latN},${b.lonW}`, b);
+            }
+            this._idx++;
+            changed = true;
+        }
+        for (const [k, b] of this._map) {
+            const hold = k.startsWith('conus,') ? FisbNexrad.CONUS_HOLD_MS : FisbNexrad.REGIONAL_HOLD_MS;
+            if (ms - b.received_at > hold) { this._map.delete(k); changed = true; }
+        }
+        return { blocks: this._map, changed };
+    }
+}
