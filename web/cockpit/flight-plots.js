@@ -32,14 +32,17 @@ class FlightPlots {
     /** Attention shading: amber at 13 % opacity. */
     static SHADE_ALPHA = 0.13;
     /** vs normal gap band labels (R20): ticks' size and weight, inset from the band's left edge. */
-    /** Chart label for a recorded event cell (FlightRecorder.EVENT_CODES); anything else is cut to 12 characters. */
-    static EVENT_LABELS = { runup_start: 'RUN-UP', runup_end: 'RUN-UP END', mag_L: 'L', mag_R: 'R', mag_BOTH: 'BOTH' };
-    static eventLabel(text) {
-        const s = String(text);
-        return Object.prototype.hasOwnProperty.call(FlightPlots.EVENT_LABELS, s) ? FlightPlots.EVENT_LABELS[s] : s.slice(0, 12).trimEnd();
-    }
     static BAND_FONT = '500 12px Roboto, sans-serif';
     static BAND_PAD_PX = 6;
+    /** Chart label for a recorded event code (FlightRecorder.EVENT_CODES). */
+    static EVENT_LABELS = { runup_start: 'RUN-UP', runup_end: 'RUN-UP END', mag_L: 'L', mag_R: 'R', mag_BOTH: 'BOTH' };
+    /** A cell can hold several codes joined with '|' (marks tapped within one row): each is mapped, joined with ' · '; unknown text is cut to 12 characters. */
+    static eventLabel(text) {
+        return String(text).split('|').map((part) => {
+            const s = part.trim();
+            return Object.prototype.hasOwnProperty.call(FlightPlots.EVENT_LABELS, s) ? FlightPlots.EVENT_LABELS[s] : s.slice(0, 12).trimEnd();
+        }).filter(Boolean).join(' · ');
+    }
     /** Actual lines are a trailing average over this window unless smoothing is 'raw'. */
     static SMOOTH_MS = 30000;
     /** A vs normal axis with no residual at all (or a flat one) spans ±this many °F around 0. */
@@ -1163,13 +1166,22 @@ class FlightPlots {
                     if (ctx.setLineDash) ctx.setLineDash([]);
                     ctx.font = FlightPlots.BAND_FONT;
                     ctx.fillStyle = C.ink2;
-                    ctx.textAlign = 'left';
                     ctx.textBaseline = 'top';
+                    const bandSpans = [];   // pixel spans of the vs normal bands in view (their reason sits at a.top + 4)
+                    for (const b of bands) {
+                        if (!(b.endMs >= x.min && b.startMs <= x.max)) continue;
+                        bandSpans.push([Math.max(a.left, x.getPixelForValue(b.startMs)), Math.min(a.right, x.getPixelForValue(b.endMs))]);
+                    }
                     for (const l of labelled) {
                         const w = ctx.measureText ? ctx.measureText(l.text).width : l.text.length * 7;
-                        if (l.px + 3 < lastRight + 4) continue;   // would overlap the previous label
-                        ctx.fillText(l.text, l.px + 3, a.top + 2);   // recorded text, drawn as canvas text
-                        lastRight = l.px + 3 + w;
+                        const rightAlign = l.px + 3 + w > a.right;
+                        const left = rightAlign ? l.px - 3 - w : l.px + 3;
+                        const right = left + w;
+                        if (left < lastRight + 4) continue;   // would overlap the previous label
+                        const onBand = bandSpans.some(([xa, xb]) => right > xa && left < xb);
+                        ctx.textAlign = rightAlign ? 'right' : 'left';
+                        ctx.fillText(l.text, rightAlign ? l.px - 3 : l.px + 3, a.top + (onBand ? 20 : 2));   // recorded text, canvas text
+                        lastRight = right;
                     }
                 }
                 ctx.restore();

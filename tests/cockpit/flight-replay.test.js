@@ -174,6 +174,15 @@ describe('playback', () => {
         r.stop();
     });
 
+    it('a 0 CHT and a 0 EGT show 0, not a dash', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100, { cols: (c) => { c['CHT 3'].fill(0); c['EGT 2'].fill(0); } }), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
+        const v = (g, i) => bar().querySelectorAll(`.fr-cyl[data-group="${g}"]`)[i].querySelector('.fr-val').textContent;
+        expect(v('CHT', 2)).toBe('0');
+        expect(v('EGT', 1)).toBe('0');
+        r.stop();
+    });
+
     it('missing temperatures and % power show a dash', () => {
         const r = new FlightReplay(cm);
         r.start({ data: makeData(100, { cols: (c) => { for (const k of ['EGT 1', 'CHT 2', 'Final_Percent_Power']) c[k].fill(NaN); } }), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });

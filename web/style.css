@@ -13584,7 +13584,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-zulu { font-size: 18px; font-weight: 700; color: var(--fp-ink); }
 .fr-field { display: inline-flex; align-items: baseline; gap: 4px; }
 .fr-label { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
-.fr-val { font-size: 16px; font-weight: 600; color: var(--fp-ink); }
+.fr-val { font-size: 16px; font-weight: 700; color: var(--fp-ink); }
 .fr-temps { gap: 6px 20px; }
 .fr-group { display: inline-flex; align-items: baseline; gap: 10px; }
 .fr-cyl { display: inline-flex; align-items: baseline; gap: 3px; }
@@ -13594,7 +13594,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-cyl-key-3 { background: var(--fp-cyl-3); }
 .fr-cyl-key-4 { background: var(--fp-cyl-4); }
 .fr-cyl-n { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
-.fr-val.fr-hot { font-weight: 700; }
+.fr-val.fr-hot { font-weight: 900; }
 .fr-temps .fr-val { min-width: 4ch; text-align: right; }
 .fr-nogps { font-size: 15px; font-weight: 700; color: var(--fp-ink-2); }
 .fr-nogps:empty { display: none; }

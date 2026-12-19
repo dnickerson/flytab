@@ -859,6 +859,45 @@ describe('run-up and magneto marks on the engine charts', () => {
         expect(labels(wide)).toEqual(['L']);
     });
 
+    it('a joined cell maps each code and joins them with a dot', () => {
+        expect(FlightPlots.eventLabel('runup_end|mag_L')).toBe('RUN-UP END · L');
+        expect(FlightPlots.eventLabel('mag_L|mag_R')).toBe('L · R');
+        expect(FlightPlots.eventLabel('mag_BOTH|something odd here')).toBe('BOTH · something od');
+    });
+
+    it('a label near the right edge is right-aligned and does not cross the plot area', async () => {
+        await fp.open(NAME);
+        const calls = draw(0, { min: T0 + 580000, max: T0 + 590200 });   // the long event at 590 s is near the right
+        const ft = calls.filter((c) => c[0] === 'fillText');
+        expect(ft).toHaveLength(1);
+        const x = ft[0][2];
+        expect(calls).toContainEqual(['set', 'textAlign', 'right']);
+        expect(x).toBeLessThanOrEqual(1010);
+        expect(x - 'a very long'.length * 7).toBeGreaterThan(10);
+    });
+
+    it('a label over a vs normal band reason is drawn one row lower; without bands it stays at the top', async () => {
+        await fp.open(NAME);
+        const ys = (calls) => calls.filter((c) => c[0] === 'fillText').map((c) => c[3]);
+        expect(ys(draw(0)).every((y) => y === 2)).toBe(true);   // no model: no bands
+        await fp.hide();
+        withModel();
+        await fp.open(NAME);
+        withModel();
+        fp._renderAll();
+        const inBand = ys(draw(0, { min: T0 + 100000, max: T0 + 300000 }));
+        expect(inBand).toContain(20);
+    });
+
+    it('save and restore are balanced in the event plugin', async () => {
+        await fp.open(NAME);
+        for (const i of [0, 1]) {
+            const calls = draw(i);
+            expect(calls.filter((c) => c[0] === 'save').length).toBe(calls.filter((c) => c[0] === 'restore').length);
+            expect(calls.filter((c) => c[0] === 'save').length).toBe(1);
+        }
+    });
+
     it('a flight with no event column draws nothing and does not throw', async () => {
         files[NAME] = flightCsv();
         await fp.open(NAME);
