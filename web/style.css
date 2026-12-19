@@ -13201,6 +13201,15 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
     color: var(--text-secondary);
     border: 1px solid var(--border-strong);
 }
+/* Flight replay: the recorded METAR's moment, above its card (airport-popup.js _weatherHtml). */
+.airport-panel .wx-recorded-hdr {
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+    margin-bottom: 6px;
+}
 .airport-panel .wx-speci {
     border-left: 3px solid var(--color-caution);
 }
