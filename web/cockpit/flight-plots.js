@@ -356,7 +356,7 @@ class FlightPlots {
             if (this._replay && this._replay.suspended && this._replay.resume(this._readoutT)) return;
             if (!this._replay) this._replay = new FlightReplay(cm);
             const started = this._replay.start({
-                data: this._data, momentMs: this._readoutT,
+                data: this._data, momentMs: this._readoutT, name: this._name,
                 onEngine: (ms) => this._showEngine(ms),
                 onAbort: () => this.hide(),
             });

@@ -7,6 +7,12 @@
  *
  * start() while already running: stops the running replay first (endDebrief), then starts again,
  * so beginDebrief is never called twice with a second callback.
+ *
+ * Recorded layers (when FlightReplayLayers is loaded and start() is given the CSV name): the flight's
+ * traffic, ADS-B radar and METAR dots, loaded in the background (start never waits for or fails on
+ * the load), drawn for the replay moment, under the TRAFFIC and WEATHER switches. Recorded text
+ * reaches the DOM only through textContent. Uses window.app.fisbNexrad._drawToTarget for the radar
+ * (its own canvas, never the live one) and window.app.vectorLayers._aptPositions for dot positions.
  */
 class FlightReplay {
     static SPEEDS = [1, 4, 16, 60];
@@ -18,6 +24,11 @@ class FlightReplay {
     // route magenta #ff44ff) and --fp-slate (greyed marker, no GPS position).
     static COLOR = '#d4570f';
     static COLOR_GREY = '#7c8796';
+    static LAYER_KEYS = { traffic: 'flytab_replay_traffic', weather: 'flytab_replay_weather' };
+    // After a pan or zoom the live airport positions (the dot positions) arrive asynchronously
+    // (VectorMapLayers updates 300 ms after the map settles, then queries NASR): look again then.
+    static DOT_RECHECK_MS = 1500;
+    static TRAFFIC_COLORS = ['#ffffff', '#ffaa00', '#ff4444'];   // FlightReplayLayers.styleTraffic
 
     constructor(cockpitMap) {
         this._cm = cockpitMap;
@@ -29,6 +40,14 @@ class FlightReplay {
         this._playing = false;
         this._ms = null;
         this._data = null;
+        this._loadToken = 0;
+        this._rec = null;
+    }
+
+    /** Saved switch state: '0' is off; absent (or anything else) is on. */
+    static _loadSwitch(kind) {
+        try { return localStorage.getItem(FlightReplay.LAYER_KEYS[kind]) !== '0'; } catch (_) {}
+        return true;
     }
 
     static _loadSpeed() {
@@ -46,7 +65,7 @@ class FlightReplay {
     // ========== Lifecycle ==========
 
     /** Returns false (nothing added) if the map refuses or there is nothing to draw. */
-    start({ data, momentMs, onEngine, onAbort } = {}) {
+    start({ data, momentMs, onEngine, onAbort, name } = {}) {
         if (this._active) this.stop();
         if (!data || !data.times || !data.times.length) return false;
         const trackObj = FlightReplayData.track(data);
@@ -65,6 +84,7 @@ class FlightReplay {
             this._buildBar();
             this._map().on('dragstart', this._onDrag = () => this._setFollow(false));
             this._dragWired = true;
+            this._startLayers(name);
             if (!this._fitted.has(data)) {
                 this._fit(segs);
                 this._fitted.add(data);   // only after a successful fit
@@ -101,6 +121,24 @@ class FlightReplay {
         step('drag listener', () => { if (this._dragWired) this._map().off('dragstart', this._onDrag); });
         step('layer', () => { if (this._layer) this._map().removeLayer(this._layer); });
         step('bar', () => { if (this._bar && this._bar.parentNode) this._bar.parentNode.removeChild(this._bar); });
+        step('recorded load', () => { if (this._loadAbort) this._loadAbort.abort(); });
+        step('traffic layer', () => { if (this._trafficGroup) this._map().removeLayer(this._trafficGroup); });
+        step('dot layer', () => { if (this._wxGroup) this._map().removeLayer(this._wxGroup); });
+        step('radar canvas', () => { if (this._radarCanvas && this._radarCanvas.parentNode) this._radarCanvas.parentNode.removeChild(this._radarCanvas); });
+        step('map listeners', () => {
+            if (!this._viewWired) return;
+            const m = this._map();
+            m.off('moveend', this._onMapView); m.off('zoomend', this._onMapView); m.off('resize', this._onMapResize);
+        });
+        step('dot timer', () => this._clearDotTimer());
+        step('airport hook', () => { window.app?.airportPopup?.setReplayWx?.(null); });
+        step('airport end', () => { window.app?.airportPopup?.replayEnded?.(); });
+        this._loadToken++;   // a load still in flight is ignored when it resolves
+        this._loadAbort = null; this._rec = null; this._radar = null; this._radarBlocks = null;
+        this._trafficGroup = null; this._trafficMarkers = null; this._wxGroup = null; this._wxKey = null;
+        this._radarCanvas = null; this._radarTarget = null; this._layersDirty = false;
+        this._viewWired = false; this._onMapView = null; this._onMapResize = null;
+        this._layerStatus = null; this._layerOn = null;
         this._dragWired = false; this._onDrag = null;
         this._layer = this._bar = this._marker = this._flown = null;
         this._els = null; this._shownIcon = null; this._lastFlownKey = null; this._scrubDragging = false;
@@ -174,6 +212,281 @@ class FlightReplay {
         return out;
     }
 
+    // ========== Recorded traffic, radar and METAR dots ==========
+
+    /** Switches, map listeners, airport hook, then the background load. Never throws, never waits. */
+    _startLayers(name) {
+        const token = ++this._loadToken;
+        this._layerOn = { traffic: FlightReplay._loadSwitch('traffic'), weather: FlightReplay._loadSwitch('weather') };
+        this._layerStatus = { traffic: 'none', weather: 'none' };
+        this._rec = null; this._layersDirty = false;
+        try {
+            this._onMapView = () => this._mapViewChanged(false);
+            this._onMapResize = () => this._mapViewChanged(true);
+            const m = this._map();
+            this._viewWired = true;   // before on(): teardown offs all three even if one on() throws
+            m.on('moveend', this._onMapView); m.on('zoomend', this._onMapView); m.on('resize', this._onMapResize);
+        } catch (err) { this._log(`replay map listeners failed: ${err?.message || err}`); }
+        try { window.app?.airportPopup?.setReplayWx?.((icao) => this.metarFor(icao)); } catch (err) { this._log(`replay airport hook failed: ${err?.message || err}`); }
+        try {
+            if (typeof FlightReplayLayers === 'undefined' || !FlightReplayLayers.companionNames(name)) return;
+            const ac = this._loadAbort = new AbortController();
+            this._layerStatus = { traffic: 'loading', weather: 'loading' };
+            Promise.resolve(FlightReplayLayers.load(name, { signal: ac.signal })).then(
+                (res) => this._onLayersLoaded(token, ac, res),
+                (err) => this._onLayersLoaded(token, ac, null, err));
+        } catch (err) {
+            this._log(`replay recorded load failed: ${err?.message || err}`);
+            this._layerStatus = { traffic: 'none', weather: 'none' };
+            this._loadAbort = null;
+        } finally {
+            this._renderSwitches();
+        }
+    }
+
+    _onLayersLoaded(token, ac, res, err) {
+        // A replay that ended or restarted since: its data is not ours.
+        if (token !== this._loadToken || ac !== this._loadAbort || !this._active || ac.signal.aborted) return;
+        this._loadAbort = null;
+        try {
+            if (err || !res || !res.status) throw err || new Error('no result');
+            const ok = (s) => (s === 'ok' || s === 'part' ? s : 'none');
+            this._layerStatus = { traffic: ok(res.status.traffic), weather: ok(res.status.weather) };
+            const w = res.weather || null;
+            this._rec = { traffic: Array.isArray(res.traffic) ? res.traffic : [], weather: w };
+            this._radar = (w && Array.isArray(w.radar) && w.radar.length && typeof FlightReplayRadar !== 'undefined')
+                ? new FlightReplayRadar(w.radar) : null;
+        } catch (e) {
+            this._log(`replay recorded load failed: ${e?.message || e}`);
+            this._layerStatus = { traffic: 'none', weather: 'none' };
+            this._rec = null; this._radar = null;
+        }
+        this._renderSwitches();
+        try { this._renderLayers(true); } catch (e) { this._log(`replay recorded layers failed: ${e?.message || e}`); }
+    }
+
+    _renderSwitches() {
+        const e = this._els;
+        if (!e || !e.traffic || !this._layerStatus) return;
+        const suffix = { loading: ' …', none: ' NONE', part: ' PART', ok: '' };
+        for (const kind of ['traffic', 'weather']) {
+            const b = e[kind], st = this._layerStatus[kind];
+            const usable = st === 'ok' || st === 'part';
+            b.textContent = kind.toUpperCase() + (suffix[st] ?? ' NONE');
+            b.disabled = !usable;
+            const on = usable && this._layerOn[kind];
+            b.classList.toggle('fr-on', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+    }
+
+    _toggleLayer(kind) {
+        if (!this._active || !this._layerStatus) return;
+        const st = this._layerStatus[kind];
+        if (st !== 'ok' && st !== 'part') return;   // touch events still reach a disabled button
+        this._layerOn[kind] = !this._layerOn[kind];
+        try { localStorage.setItem(FlightReplay.LAYER_KEYS[kind], this._layerOn[kind] ? '1' : '0'); } catch (_) {}
+        this._renderSwitches();
+        try { this._renderLayers(true); } catch (err) { this._log(`replay recorded layers failed: ${err?.message || err}`); }
+    }
+
+    _usable(kind) {
+        const st = this._layerStatus && this._layerStatus[kind];
+        return !!this._rec && (st === 'ok' || st === 'part') && !!this._layerOn[kind];
+    }
+
+    /** Draw the switched-on recorded layers for the current moment; remove the switched-off ones. */
+    _renderLayers(force, pos) {
+        if (!this._active || this._suspended || !this._rec) return;
+        force = force || this._layersDirty;
+        this._layersDirty = false;
+        const ms = this._ms;
+        if (this._usable('traffic')) this._renderTraffic(ms, pos || FlightReplayData.positionAt(this._data, this._track, ms));
+        else this._removeTraffic();
+        if (this._usable('weather') && this._rec.weather) {
+            this._renderRadar(ms, force);
+            this._renderDots(ms, force);
+        } else this._removeWeather();
+    }
+
+    /** moveend / zoomend / resize. Also runs during a fail-safe abort (endDebrief's setView). */
+    _mapViewChanged(resized) {
+        if (!this._active || this._cm.isDebriefing?.() === false) return;
+        if (this._suspended) { this._layersDirty = true; return; }
+        try {
+            if (resized) this._sizeRadarCanvas();
+            this._drawRadar();
+            if (this._wxGroup) {
+                this._renderDots(this._ms, false);
+                this._clearDotTimer();
+                this._dotTimer = setTimeout(() => {
+                    this._dotTimer = null;
+                    if (!this._active || this._suspended || !this._wxGroup) return;
+                    try { this._renderDots(this._ms, false); } catch (err) { this._log(`replay dots failed: ${err?.message || err}`); }
+                }, FlightReplay.DOT_RECHECK_MS);
+            }
+        } catch (err) { this._log(`replay map redraw failed: ${err?.message || err}`); }
+    }
+
+    _clearDotTimer() { if (this._dotTimer != null) { clearTimeout(this._dotTimer); this._dotTimer = null; } }
+
+    _renderTraffic(ms, pos) {
+        const targets = FlightReplayLayers.trafficAt(this._rec.traffic, ms);
+        let own = null;
+        if (pos && !pos.noFix && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+            const altFt = FlightReplayData.barValues(this._data, pos.idx).altFt;
+            if (Number.isFinite(altFt)) own = { lat: pos.lat, lon: pos.lon, altFt };
+        }
+        // Labels and band as the live map (map.js _updateTraffic).
+        const cfg = (typeof CockpitConfig !== 'undefined' && CockpitConfig?.raw?.traffic) || {};
+        const band = { maxAboveAlt: cfg.maxAboveAlt ?? 5000, maxBelowAlt: cfg.maxBelowAlt ?? 5000 };
+        const showCs = cfg.showCallsign !== false;
+        const showAlt = !!this._cm._showTrafficAlt;
+        const styled = FlightReplayLayers.styleTraffic(targets, own, band);
+        if (!this._trafficGroup) {
+            this._trafficGroup = L.layerGroup();
+            this._trafficMarkers = new Map();
+            this._map().addLayer(this._trafficGroup);
+        }
+        const seen = new Set();
+        for (const s of styled) {
+            const hdg = Number.isFinite(s.hdg) ? Math.round(s.hdg) : 0;
+            const color = FlightReplay.TRAFFIC_COLORS.includes(s.color) ? s.color : '#ffffff';
+            const alt = showAlt ? (s.altLabel || '') : '';
+            const cs = showCs ? (s.cs || '') : '';
+            const key = `${hdg}|${color}|${alt}|${cs}`;
+            seen.add(s.icao);
+            const have = this._trafficMarkers.get(s.icao);
+            if (have) {
+                have.marker.setLatLng([s.lat, s.lon]);
+                if (have.key !== key) { have.marker.setIcon(this._trafficIcon(s.icao, hdg, color, alt, cs)); have.key = key; }
+            } else {
+                const marker = L.marker([s.lat, s.lon], { icon: this._trafficIcon(s.icao, hdg, color, alt, cs),
+                    interactive: false, keyboard: false, zIndexOffset: 500 });
+                this._trafficGroup.addLayer(marker);
+                this._trafficMarkers.set(s.icao, { marker, key });
+            }
+        }
+        for (const [icao, have] of this._trafficMarkers) {
+            if (!seen.has(icao)) { this._trafficGroup.removeLayer(have.marker); this._trafficMarkers.delete(icao); }
+        }
+    }
+
+    /** DOM nodes only; the arrow SVG is built from a whole number and a colour constant. */
+    _trafficIcon(icao, hdg, color, alt, cs) {
+        const wrap = this._el('div', 'fr-traffic-wrap');
+        wrap.dataset.icao = icao;
+        const arrow = this._el('div', 'fr-traffic-arrow');
+        if (typeof CockpitMap !== 'undefined' && CockpitMap._trafficSvg) arrow.innerHTML = CockpitMap._trafficSvg(hdg, color, false);
+        wrap.appendChild(arrow);
+        for (const [cls, text] of [['fr-traffic-alt', alt], ['fr-traffic-cs', cs]]) {
+            if (!text) continue;
+            const lbl = this._el('div', cls, text);
+            lbl.style.color = color;
+            wrap.appendChild(lbl);
+        }
+        const labelled = !!(alt || cs);
+        return L.divIcon({ className: 'fr-traffic', html: wrap,
+            iconSize: labelled ? [56, 44] : [24, 24], iconAnchor: labelled ? [28, 12] : [12, 12] });
+    }
+
+    _removeTraffic() {
+        if (!this._trafficGroup) return;
+        const g = this._trafficGroup;
+        this._trafficGroup = null; this._trafficMarkers = null;
+        this._map().removeLayer(g);
+    }
+
+    _renderRadar(ms, force) {
+        if (!this._radar) return;
+        const prev = this._radarBlocks;
+        const r = this._radar.at(ms);
+        this._radarBlocks = r.blocks;
+        // A backward seek starts a new block map; before the first record it stays empty with changed false.
+        if (r.blocks !== prev) force = true;
+        const fisb = window.app?.fisbNexrad;
+        if (!fisb || typeof fisb._drawToTarget !== 'function') return;
+        if (!this._radarCanvas) {
+            const c = document.createElement('canvas');
+            c.className = 'fr-radar';
+            c.style.position = 'absolute'; c.style.top = '0'; c.style.left = '0'; c.style.pointerEvents = 'none';
+            const ctx = c.getContext('2d');
+            if (!ctx) return;
+            // First in the overlay pane: under the replay track's renderer.
+            const pane = this._map().getPanes().overlayPane;
+            pane.insertBefore(c, pane.firstChild);
+            this._radarCanvas = c;
+            this._radarTarget = { map: this._map(), canvas: c, ctx };
+            this._sizeRadarCanvas();
+            force = true;
+        }
+        if (r.changed || force) this._drawRadar();
+    }
+
+    /** CSS pixels, map size; width and height as attributes (resizing clears the canvas). */
+    _sizeRadarCanvas() {
+        if (!this._radarCanvas) return;
+        const s = this._map().getSize();
+        this._radarCanvas.setAttribute('width', String(Math.max(0, Math.round(s.x))));
+        this._radarCanvas.setAttribute('height', String(Math.max(0, Math.round(s.y))));
+    }
+
+    _drawRadar() {
+        const fisb = window.app?.fisbNexrad;
+        if (!this._radarTarget || !this._radarBlocks || !fisb || typeof fisb._drawToTarget !== 'function') return;
+        fisb._drawToTarget(this._radarTarget, ['conus', 'regional'], this._radarBlocks);
+    }
+
+    /** Rebuilt only when a station's category or position (live airport positions) changes. */
+    _renderDots(ms, force) {
+        const w = this._rec && this._rec.weather;
+        if (!w || typeof VectorMapLayers === 'undefined' || !VectorMapLayers.prototype?._catColor) return;
+        const cats = FlightReplayLayers.stationCats(w, ms);
+        const positions = window.app?.vectorLayers?._aptPositions;
+        const dots = [];
+        for (const [icao, cat] of cats) {
+            const p = positions && typeof positions.get === 'function' ? positions.get(icao) : null;
+            if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+            const color = VectorMapLayers.prototype._catColor(cat);
+            if (!color) continue;
+            dots.push({ icao, cat, lat: p.lat, lon: p.lon, color });
+        }
+        const key = dots.map((d) => `${d.icao}=${d.cat}@${d.lat},${d.lon}`).join(';');
+        if (!this._wxGroup) {
+            this._wxGroup = L.layerGroup();
+            this._map().addLayer(this._wxGroup);
+            this._wxKey = null;
+        }
+        if (!force && key === this._wxKey) return;
+        this._wxGroup.clearLayers();
+        for (const d of dots) {
+            this._wxGroup.addLayer(L.circleMarker([d.lat, d.lon], {
+                radius: 6, color: '#000', weight: 1, fillColor: d.color, fillOpacity: 1.0,
+                interactive: false, className: 'fr-wx-dot' }));
+        }
+        this._wxKey = key;
+    }
+
+    _removeWeather() {
+        this._clearDotTimer();
+        const c = this._radarCanvas, g = this._wxGroup;
+        this._radarCanvas = null; this._radarTarget = null; this._wxGroup = null; this._wxKey = null;
+        if (c && c.parentNode) c.parentNode.removeChild(c);
+        if (g) this._map().removeLayer(g);
+    }
+
+    /**
+     * For the airport panel (Task 5): the recorded METAR in effect at the replay moment.
+     * null unless a replay is on the map; { atMs, metar } with metar null when none was received yet.
+     */
+    metarFor(icao) {
+        if (!this._active || !this._cm || typeof this._cm.isDebriefing !== 'function' || !this._cm.isDebriefing()) return null;
+        const w = this._rec && this._rec.weather;
+        const metar = (w && typeof icao === 'string' && typeof FlightReplayLayers !== 'undefined')
+            ? FlightReplayLayers.metarAt(w, icao, this._ms) : null;
+        return { atMs: this._ms, metar };
+    }
+
     // ========== Bar ==========
 
     _el(tag, cls, text) {
@@ -216,6 +529,12 @@ class FlightReplay {
         for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'change', 'blur']) els.scrub.addEventListener(ev, () => { this._scrubDragging = false; }, { passive: true });
         els.scrub.addEventListener('input', () => this.seek(Number(els.scrub.value)));
         row1.appendChild(els.scrub);
+        for (const kind of ['traffic', 'weather']) {
+            const b = els[kind] = this._btn('fr-btn fr-layer', kind.toUpperCase(), () => this._toggleLayer(kind));
+            b.dataset.layer = kind;
+            b.disabled = true;
+            row1.appendChild(b);
+        }
         els.engine = this._btn('fr-btn fr-engine', 'Engine', () => {
             this.pause();
             this.suspend();
@@ -278,11 +597,12 @@ class FlightReplay {
 
     get suspended() { return this._active && this._suspended; }
 
-    /** Hide the bar and pause; layer, marker, hold, listeners and the abort handler stay. */
+    /** Hide the bar and pause; layer, marker, recorded layers, hold, listeners and the abort handler stay. */
     suspend() {
         if (!this._active) return;
         this.pause();
         this._suspended = true;
+        this._clearDotTimer();
         if (this._bar) this._bar.hidden = true;
     }
 
@@ -395,6 +715,8 @@ class FlightReplay {
             this._pos = pos;
             if (panIfOut && this._follow && this._playing) this._panIfOutside(pos);
         }
+        try { this._renderLayers(false, pos); } catch (err) { this._log(`replay recorded layers failed: ${err?.message || err}`); }
+        try { window.app?.airportPopup?.replayMomentChanged?.(); } catch (err) { this._log(`replay moment hook failed: ${err?.message || err}`); }
     }
 
     /** Pan (no animation) when the marker leaves the middle 50% of the map view. */

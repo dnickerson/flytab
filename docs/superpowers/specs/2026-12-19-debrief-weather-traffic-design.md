@@ -183,8 +183,8 @@ Files touched for the hide: `map.js` (class add/remove, two `className`s, the tr
 | Event | What happens |
 |---|---|
 | Replay `start` | Create the layers. Start both loads. Apply the saved switch states. |
-| `suspend` (Engine view) | Remove both recorded layers from the map. Loads keep going. |
-| `resume` | Put back the switched-on layers and draw them for the moment. |
+| `suspend` (Engine view) | Leave the recorded layers on the map (the Engine view covers it), as the replay track stays; they are not redrawn while suspended. Loads keep going. (Plan ruling, Task 4: changed from "remove both layers".) |
+| `resume` | Draw the switched-on layers for the moment (a map move made while suspended is redrawn then). |
 | `stop` / fail-safe abort | Abort the loads. Remove the layers. Drop the parsed data and the canvas. Detach the map listeners. |
 
 ## Tests (vitest, synthetic data only — never a real recorded file)
