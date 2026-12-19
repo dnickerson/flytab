@@ -107,10 +107,11 @@ describe('recorded METAR during a replay', () => {
         expect(fisb.addEventListener).not.toHaveBeenCalled();
         expect(getWeather).not.toHaveBeenCalled();
         expect(vectorLayers._onInternetMetar).toBeNull();
-        // The WIND tab draws the recorded wind, and says where it came from. (Its age is still counted
-        // from the tablet's clock: wind-compass.js is not changed by this task.)
+        // The WIND tab draws the recorded wind, says where it came from, and ages it at the replay's moment.
         expect(windPane().textContent).toContain('RECORDED METAR 1935Z');
         expect(windPane().textContent).toContain('270°T');
+        expect(windPane().textContent).toContain('(7m ago)');
+        expect(windPane().textContent).not.toContain('STALE');
     });
 
     it('no METAR received yet: "No METAR from <ICAO> received by HH:MMZ on this flight."', async () => {
@@ -257,15 +258,16 @@ describe('replayMomentChanged', () => {
         expect(wxPane().querySelector('.wx-age').textContent).toBe('(8m ago)');
     });
 
-    it('does nothing for a panel opened live', async () => {
+    it('does nothing for a panel opened live (hook set, no replay on the map)', async () => {
         const p = newPopup();
+        p.setReplayWx(() => null);
         await p.show(KLKR);
         await settle();
         const first = wxPane().firstElementChild;
-        p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }));
         p.replayMomentChanged();
         expect(wxPane().firstElementChild).toBe(first);
         expect(wxPane().textContent).toContain('KLKR 191453Z');
+        expect(panelOpen()).toBe(true);
     });
 
     it('a hook gone null drops the recorded METAR from the pane', async () => {
@@ -310,6 +312,52 @@ describe('replayEnded', () => {
         await p.show(KLKR);
         await settle();
         p.replayEnded();
+        expect(panelOpen()).toBe(true);
+        expect(wxPane().textContent).toContain('KLKR 191453Z');
+    });
+});
+
+describe('a replay starting while the airport panel is live', () => {
+    it('closes a panel open live and removes its live listeners', async () => {
+        const p = newPopup();
+        await p.show(KLKR);
+        await settle();
+        expect(panelOpen()).toBe(true);
+        const onMetar = fisb.addEventListener.mock.calls.find((c) => c[0] === 'fisb:metar')[1];
+        p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }));
+        expect(panelOpen()).toBe(false);
+        expect(fisb.removeEventListener).toHaveBeenCalledWith('fisb:metar', onMetar);
+        expect(vectorLayers._onInternetMetar).toBeNull();
+    });
+
+    it('a live show() still waiting on the cache opens nothing after the replay starts', async () => {
+        let release;
+        const p = newPopup();
+        p._nasr.getWeather = () => new Promise((res) => { release = res; });
+        const live = p.show(KLKR);
+        p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }));
+        release(nasrWx.KLKR);
+        await live;
+        await settle();
+        expect(panelOpen()).toBe(false);
+        expect(document.querySelector('.apt-tabs')).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(fisb.addEventListener).not.toHaveBeenCalled();
+        expect(vectorLayers._onInternetMetar).toBeNull();
+    });
+
+    it('with nothing open: no error, nothing opened', () => {
+        const p = newPopup();
+        expect(() => p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }))).not.toThrow();
+        expect(panelOpen()).toBe(false);
+        expect(document.querySelector('.apt-tabs')).toBeNull();
+    });
+
+    it('setReplayWx(null) leaves a live panel open', async () => {
+        const p = newPopup();
+        await p.show(KLKR);
+        await settle();
+        p.setReplayWx(null);
         expect(panelOpen()).toBe(true);
         expect(wxPane().textContent).toContain('KLKR 191453Z');
     });

@@ -149,7 +149,7 @@ class AirportPopup {
             cachedTaf = cached?.taf?.raw || null;     // a cached TAF counts even without a cached METAR
             cachedTafAt = cached?.taf?.fetched_at || cached?.fetched_at || null;
         } catch (_) {}
-        // A recorded panel was opened (replay) while this one waited on the cache: it stays.
+        // A replay started (setReplayWx) or a recorded panel opened while this one waited on the cache.
         if (this._replaySeq > seq) return;
 
         // Internet METARs (pre-flight, online) — better than plan cache
@@ -207,13 +207,19 @@ class AirportPopup {
     // ========== Flight replay: recorded weather ==========
 
     /**
-     * Set by FlightReplay on start (fn) and cleared in its teardown (null). fn(icao) returns null when no
-     * replay holds the map, else { atMs, metar, loading }: atMs the replay's moment; metar the recorded
-     * report in effect then ({ ms, icao, raw, observedAt, cat, decoded }, flight-replay-layers.js) or null;
-     * loading true until the replay's recorded files have loaded.
+     * Set by FlightReplay on start (fn) and cleared in its teardown (null); a panel open live closes when
+     * fn is set. fn(icao) returns null when no replay holds the map, else { atMs, metar, loading }: atMs
+     * the replay's moment; metar the recorded report in effect then ({ ms, icao, raw, observedAt, cat,
+     * decoded }, flight-replay-layers.js) or null; loading true until the recorded files have loaded.
      */
     setReplayWx(fn) {
         this._replayWx = typeof fn === 'function' ? fn : null;
+        if (!this._replayWx) return;
+        // A replay holds the map from now on: nothing live stays up or opens later (spec 5a). A live
+        // show() still waiting on the cache returns (its seq is below this one); a panel or popup open
+        // live closes, which also stops its FIS-B, internet-METAR and network listeners.
+        this._replaySeq = ++this._showSeq;
+        if (!this._replayIcao && (this._panelOpen || this._popup)) this.close();
     }
 
     /** The hook's answer for icao, or null: no hook, no replay, a malformed answer, or the hook threw. */
