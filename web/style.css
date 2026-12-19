@@ -13783,6 +13783,15 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 
 /* Flight Data <-> map replay: pages hidden while the replay shows on the map. */
 .debrief-away { display: none !important; }
+/* Today's live layers hidden while a replay holds the map (map.js beginDebrief/endDebrief toggles the class). */
+.debrief-live-hidden .traffic-icon,
+.debrief-live-hidden .fisb-nexrad-canvas,
+.debrief-live-hidden .live-radar-tiles,
+.debrief-live-hidden .cb-build,
+.debrief-live-hidden .cb-build-label,
+.debrief-live-hidden .live-lightning,
+.debrief-live-hidden .live-wx-dot,
+.debrief-live-hidden .radar-loop-controls { display: none !important; }
 .fp-page .fp-view-seg { display: flex; height: var(--fp-touch); flex-shrink: 0; overflow: hidden; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); }
 .fp-view-seg button { min-width: 72px; padding: 0 16px; border: 0; border-left: 1px solid var(--fp-rule); background: transparent; color: var(--fp-ink-2); font-size: 15px; font-weight: 500; letter-spacing: 0; }
 .fp-view-seg button:first-child { border-left: 0; }

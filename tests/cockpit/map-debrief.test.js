@@ -10,7 +10,7 @@ import { readFileSync } from 'fs';
 const read = (p) => readFileSync(p, 'utf8');
 global.DiagLog = global.DiagLog || { log: vi.fn() };
 global.GpsFix = new Function(read('web/shared/gps-fix.js') + '\nreturn GpsFix;')();
-const CockpitMap = new Function(read('web/cockpit/map.js') + '\nreturn CockpitMap;')();
+const { CockpitMap, InetRadarSource } = new Function(read('web/cockpit/map.js') + '\nreturn { CockpitMap, InetRadarSource };')();
 const FlightRecorder = new Function(read('web/cockpit/flight-recorder.js') + '\nreturn FlightRecorder;')();
 
 function fakeLayer() {
@@ -24,6 +24,7 @@ let autoPanSets;
 function mapCtx({ autoPan = true, followHold = false } = {}) {
     const c = Object.create(CockpitMap.prototype);
     const center = { lat: 35, lng: -80 };
+    const container = document.createElement('div');
     c.map = {
         getSize: () => ({ x: 1000, y: 600 }),
         latLngToContainerPoint: ([lat, lon]) => ({ x: 500 + (lon + 80) * 4000, y: 300 - (lat - 35) * 4000 }),
@@ -31,6 +32,8 @@ function mapCtx({ autoPan = true, followHold = false } = {}) {
         setView: vi.fn(),
         getCenter: () => center,
         getZoom: () => 11,
+        getContainer: () => container,
+        closePopup: vi.fn(),
     };
     c.ownshipMarker = fakeLayer();
     c._ownshipSvgG = null;
@@ -328,5 +331,132 @@ describe('FlightRecorder.isOnHomeStratux', () => {
         expect(off._homeLogged).toBe(true);
         expect(off._onHomeStratux()).toBe(false);
         expect(off._homeLogged).toBe(false);
+    });
+});
+
+describe('live layers hidden during a debrief (class debrief-live-hidden)', () => {
+    const CLS = 'debrief-live-hidden';
+    const has = (c) => c.map.getContainer().classList.contains(CLS);
+
+    it('beginDebrief adds the class; endDebrief removes it', () => {
+        const c = mapCtx();
+        expect(has(c)).toBe(false);
+        c.beginDebrief(() => {});
+        expect(has(c)).toBe(true);
+        c.endDebrief();
+        expect(has(c)).toBe(false);
+    });
+    it('_abortDebrief removes it', () => {
+        const c = mapCtx();
+        c.beginDebrief(() => {});
+        c._abortDebrief();
+        expect(has(c)).toBe(false);
+    });
+    it('the flightsync:started fail-safe removes it', () => {
+        const c = mapCtx();
+        c.beginDebrief(() => {});
+        window.dispatchEvent(new Event('flightsync:started'));
+        expect(has(c)).toBe(false);
+    });
+    it('still removed when _removeDebriefListener throws', () => {
+        const c = mapCtx();
+        c.beginDebrief(() => {});
+        c._removeDebriefListener = () => { throw new Error('boom'); };
+        c.endDebrief();
+        expect(has(c)).toBe(false);
+    });
+    it('still removed when map.setView throws', () => {
+        const c = mapCtx();
+        c.beginDebrief(() => {});
+        c.map.setView = () => { throw new Error('boom'); };
+        c.endDebrief();
+        expect(has(c)).toBe(false);
+    });
+    it('removal is the first step of endDebrief', () => {
+        const src = read('web/cockpit/map.js');
+        const body = src.slice(src.indexOf('    endDebrief('));
+        expect(body.indexOf("step('live layers'")).toBeGreaterThan(-1);
+        expect(body.indexOf("step('live layers'")).toBeLessThan(body.indexOf("step('listener'"));
+    });
+    it('a refused beginDebrief adds no class', () => {
+        const c = mapCtx();
+        window.app.flightRecorder.recording = true;
+        expect(c.beginDebrief(() => {})).toBe(false);
+        expect(has(c)).toBe(false);
+    });
+    it('a map without getContainer still begins and ends', () => {
+        const c = mapCtx();
+        delete c.map.getContainer;
+        expect(c.beginDebrief(() => {})).toBe(true);
+        c.endDebrief();
+        expect(c.isDebriefing()).toBe(false);
+    });
+    it('_onTrafficTap returns false while debriefing even with a marker at the point', () => {
+        const c = mapCtx();
+        const marker = { getLatLng: () => [35, -80] };
+        c.trafficMarkers = new Map([['abc123', marker]]);
+        c.stratux = { traffic: new Map([['abc123', { hex: 'abc123' }]]) };
+        c._showTrafficPopup = vi.fn();
+        const pt = { x: 500, y: 300 };
+        expect(c._onTrafficTap(pt)).toBe(true);   // control: not debriefing
+        c._showTrafficPopup.mockClear();
+        c.beginDebrief(() => {});
+        expect(c._onTrafficTap(pt)).toBe(false);
+        expect(c._showTrafficPopup).not.toHaveBeenCalled();
+    });
+    it('an open traffic popup is closed by beginDebrief', () => {
+        const c = mapCtx();
+        const popup = { id: 'p' };
+        c._trafficPopup = popup;
+        c.beginDebrief(() => {});
+        expect(c.map.closePopup).toHaveBeenCalledWith(popup);
+        expect(c._trafficPopup).toBe(null);
+    });
+});
+
+describe('live radar tile layers carry className live-radar-tiles', () => {
+    it('InetRadarSource layers', () => {
+        const made = [];
+        global.L = { tileLayer: (url, o) => { const l = { options: o, addTo() { return l; }, setOpacity() {} }; made.push(l); return l; } };
+        global.Settings = { radarOpacity: 0.5 };
+        new InetRadarSource({ hasLayer: () => false }, null, null);
+        expect(made.length).toBeGreaterThan(0);
+        for (const l of made) expect(l.options.className).toBe('live-radar-tiles');
+    });
+    it('CockpitMap.radarLayer options (source)', () => {
+        const src = read('web/cockpit/map.js');
+        const i = src.indexOf('this.radarLayer = L.tileLayer(');
+        expect(src.slice(i, i + 700)).toContain("className: 'live-radar-tiles'");
+    });
+});
+
+describe('other live layer hooks (source assertions)', () => {
+    it('CB hull and storm-motion arrow carry cb-build', () => {
+        const src = read('web/cockpit/fisb-nexrad.js');
+        const hull = src.indexOf('const poly = L.polygon(');
+        expect(src.slice(hull, hull + 300)).toContain("className: 'cb-build'");
+        const arrow = src.indexOf('const arrow = L.polyline(');
+        expect(src.slice(arrow, arrow + 300)).toContain("className: 'cb-build'");
+    });
+    it('METAR dot carries live-wx-dot', () => {
+        const src = read('web/cockpit/vector-map-layers.js');
+        const i = src.indexOf('const dot = L.circleMarker(');
+        expect(src.slice(i, i + 400)).toContain("className: 'live-wx-dot'");
+    });
+    it('lightning marks its renderer container live-lightning on every add', () => {
+        const added = [];
+        const handlers = {};
+        const canvas = { _container: null, on(ev, fn) { handlers[ev] = fn; return canvas; }, getPane: () => null };
+        global.L = { layerGroup: () => ({}), canvas: () => canvas };
+        const Lightning = new Function(read('web/cockpit/lightning.js') + '\nreturn LightningLayer;')();
+        new Lightning();
+        expect(typeof handlers.add).toBe('function');
+        // Leaflet fires 'add' after onAdd, so the container exists; a new one is built after each remove.
+        for (let n = 0; n < 2; n++) {
+            canvas._container = document.createElement('canvas');
+            handlers.add.call(canvas);
+            added.push(canvas._container.classList.contains('live-lightning'));
+        }
+        expect(added).toEqual([true, true]);
     });
 });

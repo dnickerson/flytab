@@ -81,6 +81,7 @@ class InetRadarSource {
                 minNativeZoom: 6,   // IEM returns "Zoom Level Not Supported" below z6
                 maxZoom: 14,
                 zIndex: 195,        // above chart rasters (100/110), below live radar (200)
+                className: 'live-radar-tiles',
                 updateWhenZooming: false,
                 attribution: 'NEXRAD © Iowa State Mesonet',
             });
@@ -898,6 +899,7 @@ class CockpitMap {
                     minNativeZoom: 6,
                     maxZoom: 14,
                     zIndex: 200,  // above chart rasters (100/110) — see _setupLayers
+                    className: 'live-radar-tiles',
                     updateWhenZooming: false,
                     attribution: 'NEXRAD © Iowa State Mesonet',
                 }
@@ -1466,6 +1468,14 @@ class CockpitMap {
         this._debriefSaved = { center, zoom, autoPan: this._autoPan, followHold: this._followHold };
         this._debriefHold = true;
         this._debriefOnAbort = typeof onAbort === 'function' ? onAbort : null;
+        try {
+            // Hide today's traffic, radar, lightning and METAR dots (CSS only; endDebrief removes the class).
+            const el = typeof this.map.getContainer === 'function' ? this.map.getContainer() : null;
+            if (el) el.classList.add('debrief-live-hidden');
+            if (this._trafficPopup) { this.map.closePopup(this._trafficPopup); this._trafficPopup = null; }
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `beginDebrief hide live layers failed: ${err?.message || err}`); } catch (_) {}
+        }
         if (this._autoPanBtn) this._autoPanBtn.style.display = 'none';
         this._installDebriefListener();
         return true;
@@ -1488,6 +1498,7 @@ class CockpitMap {
                 try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `endDebrief ${name} failed: ${err?.message || err}`); } catch (_) {}
             }
         };
+        step('live layers', () => { this.map.getContainer().classList.remove('debrief-live-hidden'); });
         step('listener', () => this._removeDebriefListener());
         step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold === true ? false : saved.followHold; });
         step('button', () => { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; });
@@ -1730,6 +1741,7 @@ class CockpitMap {
      * Checks if the tap is near a traffic marker.
      */
     _onTrafficTap(containerPt) {
+        if (this._debriefHold) return false;   // today's traffic is hidden during a replay
         const HIT_PX = 40;
         let bestDist = HIT_PX;
         let bestIcao = null;

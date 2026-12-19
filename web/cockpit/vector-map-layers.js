@@ -515,6 +515,7 @@ class VectorMapLayers {
             fillColor: color,
             fillOpacity: 1.0,
             interactive: false,  // clicks fall through to airport marker
+            className: 'live-wx-dot',   // hidden by CSS during a flight debrief
         });
         dot.addTo(this._wxDotsLayer);
         this._wxDotMarkers.set(icao, dot);
