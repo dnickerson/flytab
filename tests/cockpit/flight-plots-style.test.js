@@ -35,7 +35,7 @@ const rule = (sel) => rules(BLOCK).find((r) => r.selector === sel)?.decls || {};
 // Ruling R1: the tokens are shared with the debrief replay bar, which lives over the map.
 const FP_TOKENS = '.fp-page, .fr-bar';
 const HEX = /#[0-9a-f]{3,8}\b/i;
-const TOKEN = /^var\(--(fp-[a-z0-9-]+|text-(primary|secondary|label|muted)|accent)\)$/;
+const TOKEN = /^var\(--(fp-[a-z0-9-]+|text-(primary|secondary|label|muted)|bg-primary|accent)\)$/;
 const KEYWORD = new Set(['inherit', 'transparent', 'currentColor', 'none']);
 const COLOUR_PROPS = /^(color|background|background-color|border|border-(top|right|bottom|left)|border-color|outline|outline-color|box-shadow|fill|stroke|caret-color|accent-color)$/;
 

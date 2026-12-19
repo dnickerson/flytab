@@ -19,6 +19,7 @@ Object.assign(globalThis, new Function(readFileSync('web/cockpit/flight-maintena
 globalThis.FlightPlotsList = load('web/cockpit/flight-plots-list.js', 'FlightPlotsList');
 globalThis.FlightPlotsOverview = load('web/cockpit/flight-plots-overview.js', 'FlightPlotsOverview');
 const FlightPlots = load('web/cockpit/flight-plots.js', 'FlightPlots');
+const TabBar = load('web/cockpit/tab-bar.js', 'TabBar');
 
 class StubChart {
     constructor(canvas, cfg) { this.canvas = canvas; this.config = cfg; this.options = cfg.options; this.data = cfg.data; }
@@ -133,6 +134,23 @@ describe('Map / Engine switch', () => {
         fp._setReadout(fp._data.times[42]);
         click(mapBtn());
         expect(fp._replay.momentMs).toBe(fp._data.times[42]);
+    });
+
+    it('a real tab tap (TabBar._selectTab) stops the replay and leaves no .debrief-away', async () => {
+        const lb = document.createElement('div');
+        lb.className = 'logbook-page visible lb-test';
+        document.body.appendChild(lb);
+        await openFlight();
+        click(mapBtn());
+        expect(page().classList.contains('debrief-away')).toBe(true);
+        const tb = Object.create(TabBar.prototype);
+        tb._tabBar = document.createElement('div');
+        tb._comps = { flightPlots: fp };
+        tb._closeMoreDrawer = vi.fn();
+        tb._selectTab('map', null);
+        expect(cm.endDebrief).toHaveBeenCalled();
+        expect(document.querySelector('.fr-bar')).toBeNull();
+        expect(document.querySelector('.debrief-away')).toBeNull();
     });
 
     it('no latitude/longitude: Map disabled with its reason, beginDebrief never called', async () => {

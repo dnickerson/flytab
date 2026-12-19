@@ -292,7 +292,7 @@ describe('suspend / resume (Engine round trip)', () => {
         expect(r.momentMs).toBe(T0 + 9000);
         expect(r.suspended).toBe(false);
         expect(vi.getTimerCount()).toBe(base);
-        r.resume(null);   // not suspended: refused
+        expect(r.resume(null)).toBe(false);   // not suspended: refused
         r.stop();
         expect(() => r.suspend()).not.toThrow();
         expect(r.resume(T0)).toBe(false);
@@ -408,6 +408,84 @@ describe('map tap handlers ignore taps that start on the bar', () => {
         expect(hits).not.toHaveBeenCalled();
         touch('touchstart', mapObj.container); touch('touchend', mapObj.container);
         expect(hits).toHaveBeenCalledTimes(1);
+        r.stop();
+    });
+});
+
+describe('final review fixes', () => {
+    const open = (extra = {}, n = 100, data) => {
+        const r = new FlightReplay(cm);
+        expect(r.start({ data: data || makeData(n), momentMs: null, onEngine() {}, onAbort() {}, ...extra })).toBe(true);
+        return r;
+    };
+
+    it('the draw budget is shared by the whole flight, not per segment', () => {
+        const d = makeData(11000, { times: (t) => { for (let i = 0; i < t.length; i++) t[i] += Math.floor(i / 2750) * 60000; } });
+        expect(FlightReplayData.track(d).segments.filter((s) => s.length >= 2).length).toBe(4);
+        const r = open({}, 0, d);
+        const full = polylines.filter((p) => p.o.opacity === 0.45);
+        expect(full).toHaveLength(4);
+        const total = full.reduce((a, p) => a + p.latlngs.length, 0);
+        expect(total).toBeLessThanOrEqual(FlightReplayData.MAX_DRAW_POINTS);
+        for (const p of full) expect(p.latlngs.length).toBeGreaterThanOrEqual(2);
+        r.stop();
+    });
+
+    it('two renders at the same row rebuild the flown line once', () => {
+        const r = open();
+        const flown = polylines.find((p) => p.o.weight === 5);
+        const base = flown.setLatLngs.mock.calls.length;
+        r.seek(T0 + 5000); r.seek(T0 + 5000);
+        expect(flown.setLatLngs.mock.calls.length - base).toBe(1);
+        r.seek(T0 + 6000);
+        expect(flown.setLatLngs.mock.calls.length - base).toBe(2);
+        r.stop();
+    });
+
+    it('seek and resume pan (no animation) when following and the marker is outside the middle', () => {
+        const r = open();
+        mapObj.getBounds = () => ({ getSouth: () => 36, getNorth: () => 37, getWest: () => -80.1, getEast: () => -79.9 });
+        r.seek(T0 + 5000);
+        expect(mapObj.panTo).toHaveBeenCalledTimes(1);
+        expect(mapObj.panTo.mock.calls[0][1]).toEqual({ animate: false });
+        r.suspend(); mapObj.panTo.mockClear();
+        r.resume(T0 + 9000);
+        expect(mapObj.panTo).toHaveBeenCalledTimes(1);
+        handlers.dragstart(); mapObj.panTo.mockClear();
+        r.seek(T0 + 12000);
+        expect(mapObj.panTo).not.toHaveBeenCalled();
+        r.stop();
+    });
+
+    it('fitBounds is capped at zoom 14', () => {
+        const r = open();
+        expect(mapObj.fitBounds.mock.calls[0][1].maxZoom).toBe(14);
+        r.stop();
+    });
+
+    it('a tick does not rewrite the scrubber while the pilot drags it', () => {
+        const r = open({}, 200);
+        const scrub = document.querySelector('.fr-scrub');
+        r.setSpeed(16); r.play();
+        scrub.dispatchEvent(new Event('pointerdown'));
+        scrub.value = String(T0 + 3000);
+        vi.advanceTimersByTime(1000);
+        expect(scrub.value).toBe(String(T0 + 3000));
+        scrub.dispatchEvent(new Event('pointerup'));
+        vi.advanceTimersByTime(200);
+        expect(scrub.value).toBe(String(r.momentMs));
+        scrub.dispatchEvent(new Event('touchstart'));
+        scrub.dispatchEvent(new Event('touchend'));
+        vi.advanceTimersByTime(200);
+        expect(scrub.value).toBe(String(r.momentMs));
+        r.stop();
+    });
+
+    it('if onEngine throws, the bar comes back (resume)', () => {
+        const r = open({ onEngine() { throw new Error('boom'); } });
+        btn('Engine').click();
+        expect(r.suspended).toBe(false);
+        expect(bar().hidden).toBe(false);
         r.stop();
     });
 });

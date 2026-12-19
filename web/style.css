@@ -13588,7 +13588,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-nogps:empty { display: none; }
 .fr-marker { background: transparent; border: 0; }
 .fr-marker-arrow { width: 44px; height: 44px; margin: 0 auto; }
-.fr-marker-label { margin-top: 2px; padding: 0 6px; border: 2px solid; border-radius: 6px; background: Canvas; color: var(--text-primary); font-size: 12px; font-weight: 700; text-align: center; letter-spacing: 0.04em; }
+.fr-marker-label { margin-top: 2px; padding: 0 6px; border: 2px solid; border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); font-size: 12px; font-weight: 700; text-align: center; letter-spacing: 0.04em; }
 .fr-marker-grey .fr-marker-arrow { opacity: 0.6; }
 
 /* ========== Power by MP / RPM (cockpit/power-chart-panel.js) ========== */

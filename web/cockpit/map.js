@@ -1105,10 +1105,15 @@ class CockpitMap {
     _updateOwnship(sit) {
         // Debrief fail-safe (before the fix check): the aircraft is moving, so
         // the replay must give the map back. Home/backup Stratux speed is ignored.
-        if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT
-            && !window.app?.flightRecorder?.isOnHomeStratux?.()) {
-            this._lastFastGsAt = Date.now();
-            if (this._debriefHold) this._abortDebrief();
+        // Wrapped: this runs on every situation in flight and must never stop own-ship updating.
+        try {
+            if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT
+                && !window.app?.flightRecorder?.isOnHomeStratux?.()) {
+                this._lastFastGsAt = Date.now();
+                if (this._debriefHold) this._abortDebrief();
+            }
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `fail-safe check failed: ${err?.message || err}`); } catch (_) {}
         }
         // No marker without at least a 3D GPS solution (GpsFix, the same rule as
         // the Stratux status page's "GPS solution"). With no fix Stratux keeps
@@ -1477,7 +1482,7 @@ class CockpitMap {
             }
         };
         step('listener', () => this._removeDebriefListener());
-        step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold ? false : saved.followHold; });
+        step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold === true ? false : saved.followHold; });
         step('button', () => { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; });
         step('refresh', () => this._refreshAutoPanBtn());
         step('view', () => {

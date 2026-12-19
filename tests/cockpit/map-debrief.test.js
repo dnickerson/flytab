@@ -201,6 +201,22 @@ describe('debrief fail-safe', () => {
         c._updateOwnship(SIT(12));
         expect(c.isDebriefing()).toBe(true);
     });
+    it('a throwing isOnHomeStratux never stops own-ship updating', () => {
+        window.app.flightRecorder.isOnHomeStratux = () => { throw new Error('storage'); };
+        const c = mapCtx({ autoPan: true, followHold: false });
+        c._updateOwnship(SIT(0)); c.map.panTo.mockClear(); c._lastFollowAt = 0;
+        expect(() => c._updateOwnship(SIT(12, -79.5))).not.toThrow();
+        expect(c.ownshipMarker.latlng).toEqual([35.0, -79.5]);
+        expect(c.map.panTo).toHaveBeenCalled();
+    });
+    it('endDebrief with a non-true argument (an Event, {}) restores the saved hold', () => {
+        for (const arg of [{}, new Event('x'), 1, 'yes']) {
+            const c = mapCtx({ autoPan: true, followHold: true });
+            c.beginDebrief(() => {});
+            c.endDebrief(arg);
+            expect(c._followHold).toBe(true);
+        }
+    });
     it('aborts on flightsync:started', () => {
         const c = mapCtx(); const onAbort = vi.fn();
         c._installDebriefListener();

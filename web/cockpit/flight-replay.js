@@ -103,7 +103,7 @@ class FlightReplay {
         step('bar', () => { if (this._bar && this._bar.parentNode) this._bar.parentNode.removeChild(this._bar); });
         this._dragWired = false; this._onDrag = null;
         this._layer = this._bar = this._marker = this._flown = null;
-        this._els = null; this._shownIcon = null;
+        this._els = null; this._shownIcon = null; this._lastFlownKey = null; this._scrubDragging = false;
         this._data = this._track = this._drawn = this._pos = this._opts = null;
         this._ms = null; this._suspended = false;
     }
@@ -115,8 +115,11 @@ class FlightReplay {
     _buildLayer(segs) {
         const data = this._data;
         const c = data.columns;
+        // One budget for the whole flight, shared by segment length (each keeps at least 2 points).
+        const totalRows = segs.reduce((a, s) => a + s.length, 0);
         this._drawn = segs.map((s) => {
-            const rows = FlightReplayData.decimate(s, FlightReplayData.MAX_DRAW_POINTS);
+            const share = Math.max(2, Math.floor(FlightReplayData.MAX_DRAW_POINTS * s.length / totalRows));
+            const rows = FlightReplayData.decimate(s, share);
             return { rows, ll: rows.map((r) => [c.latitude[r], c.longitude[r]]) };
         });
         const full = this._drawn.map((d) => L.polyline(d.ll.length > 1 ? d.ll : [], {
@@ -153,7 +156,7 @@ class FlightReplay {
             if (c.longitude[r] < b) b = c.longitude[r];
             if (c.longitude[r] > y) y = c.longitude[r];
         }
-        this._map().fitBounds([[a, b], [x, y]], { animate: false, paddingTopLeft: [24, 24], paddingBottomRight: [24, 120] });
+        this._map().fitBounds([[a, b], [x, y]], { animate: false, maxZoom: 14, paddingTopLeft: [24, 24], paddingBottomRight: [24, 120] });
     }
 
     _flownLatLngs(idx, pos) {
@@ -208,13 +211,19 @@ class FlightReplay {
         els.scrub = this._el('input', 'fr-scrub');
         els.scrub.type = 'range';
         els.scrub.min = String(times[0]); els.scrub.max = String(times[times.length - 1]); els.scrub.step = '1';
+        this._scrubDragging = false;
+        for (const ev of ['pointerdown', 'touchstart']) els.scrub.addEventListener(ev, () => { this._scrubDragging = true; }, { passive: true });
+        for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'change', 'blur']) els.scrub.addEventListener(ev, () => { this._scrubDragging = false; }, { passive: true });
         els.scrub.addEventListener('input', () => this.seek(Number(els.scrub.value)));
         row1.appendChild(els.scrub);
         els.engine = this._btn('fr-btn fr-engine', 'Engine', () => {
             this.pause();
             this.suspend();
             const cb = this._opts?.onEngine, ms = this._ms;
-            try { if (cb) cb(ms); } catch (err) { this._log(`onEngine failed: ${err?.message || err}`); }
+            try { if (cb) cb(ms); } catch (err) {
+                this._log(`onEngine failed: ${err?.message || err}`);
+                this.resume(null);   // the page did not take over: bring the bar back
+            }
         });
         row1.appendChild(els.engine);
         const row2 = this._el('div', 'fr-row fr-values');
@@ -264,6 +273,7 @@ class FlightReplay {
         if (this._bar) this._bar.hidden = false;
         this._render(false);
         if (Number.isFinite(momentMs)) this.seek(momentMs);
+        else this._followPan();
         return true;
     }
 
@@ -274,6 +284,12 @@ class FlightReplay {
         const t = this._data.times;
         this._ms = Math.min(Math.max(ms, t[0]), t[t.length - 1]);
         this._render(false);
+        this._followPan();
+    }
+
+    /** After a jump (seek/resume): keep the marker in the middle of the view while following. */
+    _followPan() {
+        if (this._follow && this._pos && Number.isFinite(this._pos.lat)) this._panIfOutside(this._pos);
     }
 
     play() {
@@ -338,13 +354,17 @@ class FlightReplay {
         e.rpm.textContent = num(vals.rpm); e.mp.textContent = num(vals.mp, 1); e.ff.textContent = num(vals.ff, 1);
         e.chtVal.textContent = vals.maxCht.value == null ? '—' : `${Math.round(vals.maxCht.value)} (cyl ${vals.maxCht.cyl})`;
         e.nogps.textContent = pos.noFix ? 'No GPS position' : '';
-        e.scrub.value = String(this._ms);
+        if (!this._scrubDragging) e.scrub.value = String(this._ms);
         this._renderControls();
         if (this._marker && Number.isFinite(pos.lat)) {
             this._marker.setLatLng([pos.lat, pos.lon]);
             const icon = this._icon(pos);
             if (icon !== this._marker.options?.icon) this._marker.setIcon(icon);
-            this._flown.setLatLngs(this._flownLatLngs(pos.idx, pos));
+            const key = `${pos.idx}|${pos.noFix}`;
+            if (key !== this._lastFlownKey) {
+                this._flown.setLatLngs(this._flownLatLngs(pos.idx, pos));
+                this._lastFlownKey = key;
+            }
             this._pos = pos;
             if (panIfOut && this._follow && this._playing) this._panIfOutside(pos);
         }
