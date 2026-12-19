@@ -403,6 +403,7 @@ describe('live layers hidden during a debrief (class debrief-live-hidden)', () =
         c.beginDebrief(() => {});
         expect(c._onTrafficTap(pt)).toBe(false);
         expect(c._showTrafficPopup).not.toHaveBeenCalled();
+        c.endDebrief();
     });
     it('an open traffic popup is closed by beginDebrief', () => {
         const c = mapCtx();
@@ -411,6 +412,7 @@ describe('live layers hidden during a debrief (class debrief-live-hidden)', () =
         c.beginDebrief(() => {});
         expect(c.map.closePopup).toHaveBeenCalledWith(popup);
         expect(c._trafficPopup).toBe(null);
+        c.endDebrief();
     });
 });
 

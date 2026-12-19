@@ -148,9 +148,10 @@ Dana chose **1** (2026-12-19, "yes").
 - the live internet radar tile layer (`map.js` ~894) and the radar loop's internet frame layers (`InetRadarSource._buildLayers`, ~79). Both get `className: 'live-radar-tiles'` in their `L.tileLayer` options;
 - the CB build-up hulls, storm-motion arrows and labels (`fisb-nexrad.js` ~1110-1145): the hull `L.polygon` and arrow `L.polyline` get `className: 'cb-build'`; the label already has `cb-build-label`;
 - the live lightning layer (`lightning.js`, its own `L.canvas` renderer): its container gets the class `live-lightning`;
+- today's METAR text labels `.wx-label-stack` and CB/TCU markers `.cb-tcu-label` (`vector-map-layers.js`);
 - the radar loop's control panel `.radar-loop-controls` (it sits in the map container, would keep stepping through today's frames, and overlaps the bar). The loop itself keeps running underneath.
 
-Files touched for the hide: `map.js` (class add/remove, two `className`s, the traffic-tap guard, closing an open traffic popup), `fisb-nexrad.js` (two `className`s), `lightning.js` (one class), `style.css`.
+Files touched for the hide: `map.js` (class add/remove, two `className`s, the traffic-tap guard, closing an open traffic popup), `fisb-nexrad.js` (two `className`s), `lightning.js` (one class), `vector-map-layers.js` (METAR dot class; the CB/TCU hit-test is skipped while the container has the class), `style.css`.
 
 **What it does not touch.** It changes no layer state, opacity, timer, setting or listener. Live data keeps arriving and is drawn as usual underneath; it is simply not shown. Removing the class shows the current state at once.
 

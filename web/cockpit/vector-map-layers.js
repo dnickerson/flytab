@@ -2137,7 +2137,10 @@ class VectorMapLayers {
         }
 
         // Check CB/TCU text markers (lower priority — only if no aviation marker hit)
-        if (!best) {
+        // Skipped while a flight debrief hides today's weather (map container class set by CockpitMap.beginDebrief).
+        let debriefHidden = false;
+        try { debriefHidden = !!this._map.getContainer?.()?.classList?.contains('debrief-live-hidden'); } catch (_) {}
+        if (!best && !debriefHidden) {
             for (const [, markers] of this._cbTcuMarkers) {
                 for (const m of markers) {
                     if (!m._cbData || !m.getLatLng) continue;
