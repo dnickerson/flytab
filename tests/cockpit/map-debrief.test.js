@@ -54,13 +54,23 @@ beforeEach(() => {
     Object.defineProperty(global.Settings, 'autoPan', { get: () => true, set: autoPanSets, configurable: true });
     window.app = { flightRecorder: { recording: false, isOnHomeStratux: () => false } };
 });
-afterEach(() => { delete window.app; vi.useRealTimers(); });
+afterEach(() => { delete window.app; delete global.L; vi.useRealTimers(); });
 
 describe('debrief hold', () => {
+    it('control: without a debrief the same sequence pans', () => {
+        const c = mapCtx({ autoPan: true, followHold: false });
+        c._updateOwnship(SIT(0));
+        c.map.panTo.mockClear();
+        c._lastFollowAt = 0;
+        c._updateOwnship(SIT(0, -79.5));
+        expect(c.map.panTo).toHaveBeenCalled();
+    });
+
     it('does not pan on a 0 kt situation, holds against two-finger hold', () => {
         const c = mapCtx({ autoPan: true, followHold: false });
-        c._updateOwnship(SIT(0)); // first fix, pre-existing marker -> follow branch
+        c._updateOwnship(SIT(0));
         c.map.panTo.mockClear();
+        c._lastFollowAt = 0;   // the FOLLOW_MIN_MS throttle must not be what stops the pan
         expect(c.beginDebrief(() => {})).toBe(true);
         c._updateOwnship(SIT(0, -79.5));
         expect(c.map.panTo).not.toHaveBeenCalled();
@@ -68,14 +78,31 @@ describe('debrief hold', () => {
         expect(c._followHold).toBe(false);
     });
 
-    it('does not do the first-fix pan', () => {
-        const c = mapCtx();
+    it('does not do the first-fix pan; endDebrief runs it', () => {
+        const c = mapCtx({ autoPan: false });
         c.ownshipMarker = null;
         global.L = { divIcon: () => ({}), marker: () => ({ addTo() { return fakeLayer(); } }) };
+        try {
+            c.beginDebrief(() => {});
+            c._updateOwnship(SIT(0));
+            expect(c.map.panTo).not.toHaveBeenCalled();
+            expect(c._firstPanPending).toBe(true);
+            c.ownshipMarker.setLatLng([35, -79.9]);
+            c.endDebrief();
+            expect(c.map.panTo).toHaveBeenCalledTimes(1);
+            expect(c._firstPanPending).toBe(false);
+        } finally { delete global.L; }
+    });
+
+    it('endDebrief leaves a first-fix pan pending while off screen', () => {
+        const c = mapCtx({ autoPan: false });
+        c._firstPanPending = true;
+        c.ownshipMarker.setLatLng([35, -79.9]); c._ownshipVisible = true;
         c.beginDebrief(() => {});
-        c._updateOwnship(SIT(0));
+        window.app._onScreen = false;
+        c.endDebrief();
         expect(c.map.panTo).not.toHaveBeenCalled();
-        delete global.L;
+        expect(c._firstPanPending).toBe(true);
     });
 
     it('_onScreenChange does not pan while debriefing', () => {
@@ -124,12 +151,17 @@ describe('debrief hold', () => {
     });
 
     it('endDebrief completes every step when setView throws', () => {
-        const c = mapCtx({ autoPan: false });
+        const c = mapCtx({ autoPan: true, followHold: false });
+        c._updateOwnship(SIT(0)); c.map.panTo.mockClear();
         c.beginDebrief(() => {});
+        c._autoPan = false; c._followHold = true;
         c.map.setView.mockImplementation(() => { throw new Error('x'); });
         expect(() => c.endDebrief()).not.toThrow();
         expect(c.isDebriefing()).toBe(false);
         expect(c._autoPanBtn.style.display).toBe('');
+        expect(c._autoPan).toBe(true);
+        expect(c._followHold).toBe(false);
+        expect(c.map.panTo).toHaveBeenCalledTimes(1);
     });
 
     it('beginDebrief twice returns true without re-saving', () => {
@@ -177,6 +209,35 @@ describe('debrief fail-safe', () => {
         expect(c.isDebriefing()).toBe(false);
         expect(onAbort).toHaveBeenCalledTimes(1);
         c._removeDebriefListener();
+    });
+    it('abort releases a saved follow hold and pans to own-ship; plain end restores it', () => {
+        const c = mapCtx({ autoPan: true, followHold: true });
+        c._updateOwnship(SIT(0)); c.map.panTo.mockClear();
+        c.beginDebrief(() => {});
+        c._updateOwnship(SIT(12));
+        expect(c._followHold).toBe(false);
+        expect(c._autoPan).toBe(true);
+        expect(c.isDebriefing()).toBe(false);
+        expect(c.map.panTo).toHaveBeenCalled();
+        expect(autoPanSets).not.toHaveBeenCalled();
+        const d = mapCtx({ autoPan: true, followHold: true });
+        d._updateOwnship(SIT(0)); d.map.panTo.mockClear();
+        d.beginDebrief(() => {}); d.endDebrief();
+        expect(d._followHold).toBe(true);
+        expect(d.map.panTo).not.toHaveBeenCalled();
+    });
+    it('flightsync:started after endDebrief does nothing', () => {
+        const c = mapCtx(); const onAbort = vi.fn();
+        c.beginDebrief(onAbort); c.endDebrief();
+        window.dispatchEvent(new Event('flightsync:started'));
+        expect(onAbort).not.toHaveBeenCalled();
+    });
+    it('destroy while debriefing ends it and fires onAbort once', () => {
+        const c = mapCtx(); const onAbort = vi.fn();
+        c.beginDebrief(onAbort);
+        try { c.destroy(); } catch (_) { /* rest of destroy needs a real map */ }
+        expect(c.isDebriefing()).toBe(false);
+        expect(onAbort).toHaveBeenCalledTimes(1);
     });
     it('abort when not debriefing does not call onAbort', () => {
         const c = mapCtx(); const onAbort = vi.fn();

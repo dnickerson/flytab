@@ -337,6 +337,7 @@ class CockpitMap {
     }
 
     destroy() {
+        this._abortDebrief();
         this._removeDebriefListener();
         if (this._onNotamTfrs) {
             document.removeEventListener('notam:tfrs', this._onNotamTfrs);
@@ -1153,7 +1154,7 @@ class CockpitMap {
         // layers for nobody (_onScreenChange re-centres on return).
         if (isFirstFix && (CockpitMap.offScreen() || this._debriefHold)) this._firstPanPending = true;
         if (this._debriefHold) {
-            // Debrief: the replay owns the view; no pan (a pending first-fix pan runs after it).
+            // Debrief: the replay owns the view; no pan (endDebrief runs a pending first-fix pan).
         } else if (isFirstFix && !CockpitMap.offScreen()) {
             this.map.panTo(pos, { animate: false });
         } else if (this._autoPan && !this._followHold && !CockpitMap.offScreen()) {
@@ -1458,32 +1459,51 @@ class CockpitMap {
         return true;
     }
 
-    /** Give the view back. Idempotent; every step runs even if one throws. Never writes Settings.autoPan. */
-    endDebrief() {
+    /**
+     * Give the view back. Idempotent; every step runs even if one throws. Never
+     * writes Settings.autoPan. releaseHold (fail-safe abort only): the pre-debrief
+     * follow hold is dropped, not restored -- flight is starting and the hold has
+     * no timeout, so restoring it would leave the map not following in the air.
+     */
+    endDebrief(releaseHold = false) {
         if (!this._debriefHold) return;
         const saved = this._debriefSaved || {};
         this._debriefHold = false;
         this._debriefSaved = null;
         this._debriefOnAbort = null;
-        try { this._removeDebriefListener(); } catch (_) {}
-        try { this._autoPan = saved.autoPan; this._followHold = saved.followHold; } catch (_) {}
-        try { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; } catch (_) {}
-        try { this._refreshAutoPanBtn(); } catch (_) {}
-        try {
+        const step = (name, fn) => {
+            try { fn(); } catch (err) {
+                try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `endDebrief ${name} failed: ${err?.message || err}`); } catch (_) {}
+            }
+        };
+        step('listener', () => this._removeDebriefListener());
+        step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold ? false : saved.followHold; });
+        step('button', () => { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; });
+        step('refresh', () => this._refreshAutoPanBtn());
+        step('view', () => {
             if (saved.center && Number.isFinite(saved.zoom)) this.map.setView(saved.center, saved.zoom, { animate: false });
-        } catch (_) {}
-        try {
+        });
+        step('pan', () => {
             const pos = this._ownshipVisible ? this.ownshipMarker?.getLatLng?.() : null;
-            if (this._autoPan && !this._followHold && pos) this.map.panTo(pos, { animate: false });
-        } catch (_) {}
+            if (!pos) return;
+            if (this._firstPanPending && !CockpitMap.offScreen()) {
+                // The first-fix pan skipped during the debrief (off screen it stays pending for _onScreenChange).
+                this._firstPanPending = false;
+                this.map.panTo(pos, { animate: false });
+            } else if (this._autoPan && !this._followHold) {
+                this.map.panTo(pos, { animate: false });
+            }
+        });
     }
 
-    /** Fail-safe exit: end the debrief, then tell the owner (once). */
+    /** Fail-safe exit: end the debrief (releasing the follow hold), then tell the owner (once). */
     _abortDebrief() {
         if (!this._debriefHold) return;
         const cb = this._debriefOnAbort;
-        this.endDebrief();
-        try { if (cb) cb(); } catch (_) {}
+        this.endDebrief(true);
+        try { if (cb) cb(); } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `onAbort failed: ${err?.message || err}`); } catch (_) {}
+        }
     }
 
     _installDebriefListener() {
