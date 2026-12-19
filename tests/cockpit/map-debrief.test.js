@@ -209,6 +209,24 @@ describe('debrief fail-safe', () => {
         expect(c.ownshipMarker.latlng).toEqual([35.0, -79.5]);
         expect(c.map.panTo).toHaveBeenCalled();
     });
+    it('a throwing isOnHomeStratux fails safe: 12 kt still aborts and blocks', () => {
+        window.app.flightRecorder.isOnHomeStratux = () => { throw new Error('storage'); };
+        const c = mapCtx(); const onAbort = vi.fn();
+        c.beginDebrief(onAbort);
+        expect(() => c._updateOwnship(SIT(12))).not.toThrow();
+        expect(c.isDebriefing()).toBe(false);
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(c.debriefBlocked()).toBe('flight');
+    });
+    it('a throwing isOnHomeStratux below 10 kt changes nothing', () => {
+        const home = vi.fn(() => { throw new Error('storage'); });
+        window.app.flightRecorder.isOnHomeStratux = home;
+        const c = mapCtx(); c.beginDebrief(() => {});
+        c._updateOwnship(SIT(9));
+        expect(home).not.toHaveBeenCalled();
+        expect(c.isDebriefing()).toBe(true);
+        expect(c.debriefBlocked()).toBe(null);
+    });
     it('endDebrief with a non-true argument (an Event, {}) restores the saved hold', () => {
         for (const arg of [{}, new Event('x'), 1, 'yes']) {
             const c = mapCtx({ autoPan: true, followHold: true });

@@ -1106,11 +1106,18 @@ class CockpitMap {
         // Debrief fail-safe (before the fix check): the aircraft is moving, so
         // the replay must give the map back. Home/backup Stratux speed is ignored.
         // Wrapped: this runs on every situation in flight and must never stop own-ship updating.
+        // If the home check fails, treat the speed as real (abort): the safe direction.
         try {
-            if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT
-                && !window.app?.flightRecorder?.isOnHomeStratux?.()) {
-                this._lastFastGsAt = Date.now();
-                if (this._debriefHold) this._abortDebrief();
+            if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT) {
+                let home = false;
+                try { home = !!window.app?.flightRecorder?.isOnHomeStratux?.(); }
+                catch (err) {
+                    try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `home check failed, treated as not home: ${err?.message || err}`); } catch (_) {}
+                }
+                if (!home) {
+                    this._lastFastGsAt = Date.now();
+                    if (this._debriefHold) this._abortDebrief();
+                }
             }
         } catch (err) {
             try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `fail-safe check failed: ${err?.message || err}`); } catch (_) {}
