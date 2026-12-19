@@ -414,7 +414,7 @@ class FlightReplay {
         const prev = this._radarBlocks;
         const r = this._radar.at(ms);
         this._radarBlocks = r.blocks;
-        // A backward seek starts a new block map; before the first record it stays empty with changed false.
+        // A backward seek starts a new block map. at() reports that as changed too; this check is a backup.
         if (r.blocks !== prev) force = true;
         const fisb = window.app?.fisbNexrad;
         if (!fisb || typeof fisb._drawToTarget !== 'function') return;
@@ -494,15 +494,19 @@ class FlightReplay {
 
     /**
      * For the airport panel (Task 5): the recorded METAR in effect at the replay moment.
-     * null unless a replay is on the map; else { atMs, metar, loading }: metar null when none was
-     * received yet (or none is loaded); loading true until this start's load() has resolved.
+     * null unless a replay is on the map; else { atMs, metar, loading, none }: metar null when none was
+     * received yet (or none is loaded); loading true until this start's load() has resolved; none true
+     * when no recorded weather is loaded (WEATHER NONE: no file, a failed load, or nothing in it).
      */
     metarFor(icao) {
         if (!this._active || !this._cm || typeof this._cm.isDebriefing !== 'function' || !this._cm.isDebriefing()) return null;
         const w = this._rec && this._rec.weather;
         const metar = (w && typeof icao === 'string' && typeof FlightReplayLayers !== 'undefined')
             ? FlightReplayLayers.metarAt(w, icao, this._ms) : null;
-        return { atMs: this._ms, metar, loading: !!this._layersLoading };
+        const loading = !!this._layersLoading;
+        const st = this._layerStatus && this._layerStatus.weather;
+        const none = !loading && st !== 'ok' && st !== 'part';
+        return { atMs: this._ms, metar, loading, none };
     }
 
     // ========== Bar ==========

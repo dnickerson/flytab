@@ -472,27 +472,40 @@ describe('metarFor and the airport panel hooks', () => {
         const inner = fetchImpl;
         fetchImpl = (url) => gate.then(() => inner(url));
         const r = open();
-        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: true });
+        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: true, none: false });
         const moments = window.app.airportPopup.replayMomentChanged.mock.calls.length;
         release();
         await loaded();
         expect(window.app.airportPopup.replayMomentChanged.mock.calls.length).toBe(moments + 1);
-        expect(r.metarFor('KLKR')).toMatchObject({ metar: { raw: 'RAW1' }, loading: false });
+        expect(r.metarFor('KLKR')).toMatchObject({ metar: { raw: 'RAW1' }, loading: false, none: false });
         r.stop();
     });
 
-    it('a failed or absent load is not loading', async () => {
+    it('a failed or absent load is not loading, and says there is no recorded weather', async () => {
         const r = open({ name: '../x.csv' });
-        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false });
+        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false, none: true });
         r.stop();
         const orig = FlightReplayLayers.load;
         FlightReplayLayers.load = () => Promise.reject(new Error('boom'));
         try {
             const r2 = open();
             await vi.waitFor(() => expect(sw('weather').textContent).toBe('WEATHER NONE'));
-            expect(r2.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false });
+            expect(r2.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false, none: true });
             r2.stop();
         } finally { FlightReplayLayers.load = orig; }
+    });
+
+    it('none is true when the weather file is missing (WEATHER NONE), false while it loads', async () => {
+        let release;
+        const gate = new Promise((res) => { release = res; });
+        fetchImpl = (url) => gate.then(() => (url.endsWith('_traffic.ndjson') ? resp(TRAFFIC) : resp('', { ok: false, status: 404 })));
+        const r = open();
+        expect(r.metarFor('KLKR')).toMatchObject({ loading: true, none: false });
+        release();
+        await loaded();
+        expect(sw('weather').textContent).toBe('WEATHER NONE');
+        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false, none: true });
+        r.stop();
     });
 
     it('returns the record in effect at the moment, and null after stop', async () => {
@@ -501,7 +514,7 @@ describe('metarFor and the airport panel hooks', () => {
         expect(r.metarFor('KLKR')).toMatchObject({ atMs: T0 + 5000, metar: { raw: 'RAW1', cat: 'VFR' }, loading: false });
         r.seek(T0 + 40000);
         expect(r.metarFor('KLKR').metar.raw).toBe('RAW2');
-        expect(r.metarFor('KZZZ')).toEqual({ atMs: T0 + 40000, metar: null, loading: false });
+        expect(r.metarFor('KZZZ')).toEqual({ atMs: T0 + 40000, metar: null, loading: false, none: false });
         const hook = window.app.airportPopup.setReplayWx.mock.calls[0][0];
         expect(hook('KLKR').metar.raw).toBe('RAW2');
         expect(window.app.airportPopup.replayMomentChanged).toHaveBeenCalled();

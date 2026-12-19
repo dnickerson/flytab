@@ -125,6 +125,30 @@ describe('recorded METAR during a replay', () => {
         expect(getWeather).not.toHaveBeenCalled();
     });
 
+    it('no weather file loaded (none): "No recorded weather for this flight.", not "No METAR from"', async () => {
+        const p = newPopup();
+        p.setReplayWx(() => ({ atMs: AT, metar: null, loading: false, none: true }));
+        await p.show(KLKR);
+        await settle();
+        expect(wxPane().querySelector('.wx-recorded-hdr').textContent).toBe('RECORDED · METAR in effect at 19:42Z');
+        expect(wxPane().querySelector('.wx-time').textContent).toBe('No recorded weather for this flight.');
+        expect(wxPane().textContent).not.toContain('No METAR from');
+        expect(fetch).not.toHaveBeenCalled();
+        expect(getWeather).not.toHaveBeenCalled();
+    });
+
+    it('a change of none alone re-renders the pane', async () => {
+        let r = { atMs: AT, metar: null, loading: false, none: false };
+        const p = newPopup();
+        p.setReplayWx(() => r);
+        await p.show(KLKR);
+        expect(wxPane().textContent).toContain('No METAR from KLKR received by 19:42Z on this flight.');
+        r = { atMs: AT, metar: null, loading: false, none: true };
+        p.replayMomentChanged();
+        expect(wxPane().textContent).toContain('No recorded weather for this flight.');
+        expect(wxPane().textContent).not.toContain('No METAR from');
+    });
+
     it('the ICAO in that line is escaped', async () => {
         const p = newPopup();
         p.setReplayWx(() => ({ atMs: AT, metar: null, loading: false }));

@@ -494,6 +494,7 @@ class VectorMapLayers {
                 fillColor: color,
                 fillOpacity: 0.28,
                 interactive: false,
+                className: 'live-wx-voronoi',   // hidden by CSS during a flight debrief
             }).addTo(this._wxVoronoiLayer);
         }
     }

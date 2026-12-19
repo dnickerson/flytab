@@ -13812,7 +13812,17 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .debrief-live-hidden .live-wx-dot,
 .debrief-live-hidden .wx-label-stack,
 .debrief-live-hidden .cb-tcu-label,
+.debrief-live-hidden .live-wx-voronoi,
+.debrief-live-hidden .live-conv-ring,
+.debrief-live-hidden .conv-badge,
+.debrief-live-hidden .beam-ht-annotation,
+.debrief-live-hidden .conv-intel-status,
 .debrief-live-hidden .radar-loop-controls { display: none !important; }
+/* While the replay bar shows, an open airport panel (600, child of .map-area) is drawn above it
+   (.fr-bar 1000, a child of .leaflet-container). Neither #primaryView nor .leaflet-container starts a
+   stacking context, so both z-indexes compare in the same one. Only while the bar shows: with the
+   replay suspended (Engine view, bar [hidden]) the Flight Data page (800) must still cover the panel. */
+.map-area:has(.leaflet-container.debrief-live-hidden > .fr-bar:not([hidden])) > .airport-panel.open { z-index: 1001; }
 .fp-page .fp-view-seg { display: flex; height: var(--fp-touch); flex-shrink: 0; overflow: hidden; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-bg); }
 .fp-view-seg button { min-width: 72px; padding: 0 16px; border: 0; border-left: 1px solid var(--fp-rule); background: transparent; color: var(--fp-ink-2); font-size: 15px; font-weight: 500; letter-spacing: 0; }
 .fp-view-seg button:first-child { border-left: 0; }

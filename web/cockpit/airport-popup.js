@@ -208,9 +208,10 @@ class AirportPopup {
 
     /**
      * Set by FlightReplay on start (fn) and cleared in its teardown (null); a panel open live closes when
-     * fn is set. fn(icao) returns null when no replay holds the map, else { atMs, metar, loading }: atMs
-     * the replay's moment; metar the recorded report in effect then ({ ms, icao, raw, observedAt, cat,
-     * decoded }, flight-replay-layers.js) or null; loading true until the recorded files have loaded.
+     * fn is set. fn(icao) returns null when no replay holds the map, else { atMs, metar, loading, none }:
+     * atMs the replay's moment; metar the recorded report in effect then ({ ms, icao, raw, observedAt,
+     * cat, decoded }, flight-replay-layers.js) or null; loading true until the recorded files have
+     * loaded; none true when no recorded weather was loaded at all (WEATHER NONE).
      */
     setReplayWx(fn) {
         this._replayWx = typeof fn === 'function' ? fn : null;
@@ -262,7 +263,7 @@ class AirportPopup {
     static _replayKey(r) {
         if (!r) return 'none';
         const ms = r.metar && Number.isFinite(r.metar.ms) ? r.metar.ms : null;
-        return `${ms}|${r.loading ? 1 : 0}|${Math.floor(r.atMs / 60000)}`;
+        return `${ms}|${r.loading ? 1 : 0}|${r.none ? 1 : 0}|${Math.floor(r.atMs / 60000)}`;
     }
 
     /** "HH:MMZ" of an epoch ms. */
@@ -297,16 +298,19 @@ class AirportPopup {
                 fetched_at: Number.isFinite(m.ms) ? new Date(m.ms).toISOString() : null,
             };
         }
-        return { metar, taf: null, source: 'recorded', nowMs: r.atMs, recorded: { icao, loading: !!r.loading } };
+        return { metar, taf: null, source: 'recorded', nowMs: r.atMs, recorded: { icao, loading: !!r.loading, none: !r.loading && r.none === true } };
     }
 
-    /** WX pane of a recorded panel with no METAR to show: still loading, or none received by then. */
+    /**
+     * WX pane of a recorded panel with no METAR to show: still loading, no recorded weather loaded at all
+     * (WEATHER NONE), or none from this station received by then.
+     */
     _recordedEmptyHtml(wx) {
         const esc = AirportPopup._esc;
         const at = AirportPopup._hhmmZ(wx.nowMs);
-        const msg = wx.recorded?.loading
-            ? 'Recorded weather is loading…'
-            : `No METAR from ${esc(wx.recorded?.icao)} received by ${at} on this flight.`;
+        const msg = wx.recorded?.loading ? 'Recorded weather is loading…'
+            : wx.recorded?.none ? 'No recorded weather for this flight.'
+                : `No METAR from ${esc(wx.recorded?.icao)} received by ${at} on this flight.`;
         return `<div class="popup-section popup-wx-section popup-wx-recorded">
             <div class="wx-recorded-hdr">RECORDED · METAR in effect at ${at}</div>
             <div class="wx-time"><span>${msg}</span></div>
