@@ -120,10 +120,14 @@ class FlightReplayData {
             const v = at('CHT ' + k);
             if (v != null && (maxCht.value == null || v > maxCht.value)) maxCht = { value: v, cyl: k };
         }
+        const cht = [1, 2, 3, 4].map((k) => at('CHT ' + k));
+        const egt = [1, 2, 3, 4].map((k) => at('EGT ' + k));   // 0 stays 0: the recorder writes 0 for an unfitted probe
+        let maxEgt = { value: null, cyl: null };
+        egt.forEach((v, i) => { if (v != null && (maxEgt.value == null || v > maxEgt.value)) maxEgt = { value: v, cyl: i + 1 }; });
         return {
             zulu: FlightPlotsData.formatZulu(data.times[idx]),
             altFt: at('altitude_ft'), gsKt: at('speed_kts'), rpm: at('RPM'), mp: at('MP'), ff: at('Fuel Flow'),
-            maxCht
+            maxCht, cht, egt, maxEgt, pctPwr: at('Final_Percent_Power')
         };
     }
 }

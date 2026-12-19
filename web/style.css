@@ -13573,7 +13573,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 /* Flight debrief replay (cockpit/flight-replay.js): the bar sits over the bottom of the map, above
    Leaflet's attribution; ground tool, so the Flight Data type scale and --fp-touch targets apply.
    The marker and track colours are JS constants (Leaflet path options take colour strings). */
-.fr-bar { position: absolute; left: 8px; right: 8px; bottom: 28px; z-index: 1000; padding: 8px 12px; border: 1px solid var(--fp-rule); border-radius: 12px; background: var(--fp-bg); color: var(--fp-ink); font-family: Roboto, var(--font-ui); font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 500; }
+.fr-bar { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 1000; padding: 8px 12px; border: 1px solid var(--fp-rule); border-radius: 12px; background: var(--fp-bg); color: var(--fp-ink); font-family: Roboto, var(--font-ui); font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 500; }
 .fr-bar button, .fr-bar input { font-family: inherit; }
 .fr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fr-row + .fr-row { margin-top: 6px; }
@@ -13585,6 +13585,17 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-field { display: inline-flex; align-items: baseline; gap: 4px; }
 .fr-label { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
 .fr-val { font-size: 16px; font-weight: 600; color: var(--fp-ink); }
+.fr-temps { gap: 6px 20px; }
+.fr-group { display: inline-flex; align-items: baseline; gap: 10px; }
+.fr-cyl { display: inline-flex; align-items: baseline; gap: 3px; }
+.fr-cyl-key { width: 8px; height: 8px; border-radius: 2px; align-self: center; }
+.fr-cyl-key-1 { background: var(--fp-cyl-1); }
+.fr-cyl-key-2 { background: var(--fp-cyl-2); }
+.fr-cyl-key-3 { background: var(--fp-cyl-3); }
+.fr-cyl-key-4 { background: var(--fp-cyl-4); }
+.fr-cyl-n { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
+.fr-val.fr-hot { font-weight: 700; }
+.fr-temps .fr-val { min-width: 4ch; text-align: right; }
 .fr-nogps { font-size: 15px; font-weight: 700; color: var(--fp-ink-2); }
 .fr-nogps:empty { display: none; }
 .fr-marker { background: transparent; border: 0; }

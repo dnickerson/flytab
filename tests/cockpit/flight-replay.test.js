@@ -18,7 +18,7 @@ const T0 = Date.UTC(2026, 0, 1, 12, 0, 0);
 function makeData(n, over = {}) {
     const times = new Float64Array(n), cols = {};
     for (const k of ['latitude', 'longitude', 'speed_kts', 'course', 'altitude_ft', 'RPM', 'MP', 'Fuel Flow',
-        'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4']) cols[k] = new Float64Array(n);
+        'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4', 'EGT 1', 'EGT 2', 'EGT 3', 'EGT 4', 'Final_Percent_Power']) cols[k] = new Float64Array(n);
     for (let i = 0; i < n; i++) {
         times[i] = T0 + i * 1000;
         cols.latitude[i] = 35 + (i % 7) * 1e-5;
@@ -26,6 +26,8 @@ function makeData(n, over = {}) {
         cols.speed_kts[i] = 100; cols.course[i] = 90; cols.altitude_ft[i] = 3000 + i % 50;
         cols.RPM[i] = 2400; cols.MP[i] = 24; cols['Fuel Flow'][i] = 9;
         cols['CHT 1'][i] = 350; cols['CHT 2'][i] = 380; cols['CHT 3'][i] = 360; cols['CHT 4'][i] = 340;
+        cols['EGT 1'][i] = 1400; cols['EGT 2'][i] = 1410; cols['EGT 3'][i] = 1460; cols['EGT 4'][i] = 1430;
+        cols.Final_Percent_Power[i] = 71;
     }
     if (over.times) over.times(times);
     if (over.cols) over.cols(cols);
@@ -157,12 +159,28 @@ describe('playback', () => {
         r.stop();
     });
 
-    it('the bar shows altitude, ground speed, RPM, MP, FF and the hottest CHT with its cylinder', () => {
+    it('the bar shows altitude, ground speed, RPM, MP, FF, % power, all four CHTs and EGTs; hottest bold', () => {
         const r = new FlightReplay(cm);
         r.start({ data: makeData(100), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
         const t = bar().textContent;
-        for (const s of ['12:00:03', '2400', '24', '380', '100']) expect(t).toContain(s);
-        expect(t).toMatch(/cyl 2/);
+        for (const s of ['12:00:03', '2400', '24', '100', '71']) expect(t).toContain(s);
+        expect(t).not.toMatch(/cyl 2/);
+        const cells = (lbl) => [...bar().querySelectorAll(`.fr-cyl[data-group="${lbl}"]`)];
+        const chts = cells('CHT'), egts = cells('EGT');
+        expect(chts.map((c) => c.querySelector('.fr-val').textContent)).toEqual(['350', '380', '360', '340']);
+        expect(egts.map((c) => c.querySelector('.fr-val').textContent)).toEqual(['1400', '1410', '1460', '1430']);
+        expect(chts.map((c) => c.querySelector('.fr-val').classList.contains('fr-hot'))).toEqual([false, true, false, false]);
+        expect(egts.map((c) => c.querySelector('.fr-val').classList.contains('fr-hot'))).toEqual([false, false, true, false]);
+        r.stop();
+    });
+
+    it('missing temperatures and % power show a dash', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100, { cols: (c) => { for (const k of ['EGT 1', 'CHT 2', 'Final_Percent_Power']) c[k].fill(NaN); } }), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
+        const v = (g, i) => bar().querySelectorAll(`.fr-cyl[data-group="${g}"]`)[i].querySelector('.fr-val').textContent;
+        expect(v('EGT', 0)).toBe('—');
+        expect(v('CHT', 1)).toBe('—');
+        expect(bar().querySelector('.fr-pwr').textContent).toBe('—');
         r.stop();
     });
 

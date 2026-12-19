@@ -21,6 +21,8 @@ function mk(rows, { noLatLon = false } = {}) {
     columns.RPM = col('rpm');
     if (rows.some((r) => 'ff' in r)) columns['Fuel Flow'] = col('ff');
     for (let c = 0; c < 4; c++) columns['CHT ' + (c + 1)] = Float64Array.from(rows, (r) => (r.cht ? r.cht[c] : NaN));
+    for (let c = 0; c < 4; c++) columns['EGT ' + (c + 1)] = Float64Array.from(rows, (r) => (r.egt ? r.egt[c] : NaN));
+    columns.Final_Percent_Power = col('pwr');
     return { times: rows.map((r) => T0 + r.t), columns };
 }
 const secs = (n, f) => Array.from({ length: n }, (_, i) => ({ t: i * 1000, lat: 40 + i * 0.0001, lon: -100, gs: 100, ...(f ? f(i) : {}) }));
@@ -162,9 +164,24 @@ describe('advance', () => {
 describe('barValues', () => {
     it('picks the hottest CHT and its cylinder', () => {
         const data = mk([{ t: 0, alt: 5500, gs: 118, rpm: 2400, mp: 23.5, ff: 9.8, cht: [350, 380, 362, 340] }]);
-        expect(FlightReplayData.barValues(data, 0)).toEqual({
+        expect(FlightReplayData.barValues(data, 0)).toMatchObject({
             zulu: '15:00:00', altFt: 5500, gsKt: 118, rpm: 2400, mp: 23.5, ff: 9.8, maxCht: { value: 380, cyl: 2 }
         });
+    });
+    it('returns all four CHTs and EGTs, the hottest EGT, and % power; a 0 EGT stays 0', () => {
+        const data = mk([{ t: 0, cht: [350, 380, 362, 340], egt: [1400, 0, 1450, 1420], pwr: 72.5 }]);
+        const b = FlightReplayData.barValues(data, 0);
+        expect(b.cht).toEqual([350, 380, 362, 340]);
+        expect(b.egt).toEqual([1400, 0, 1450, 1420]);
+        expect(b.maxEgt).toEqual({ value: 1450, cyl: 3 });
+        expect(b.pctPwr).toBe(72.5);
+    });
+    it('gives null for blank EGTs, blank % power and no maxEgt', () => {
+        const b = FlightReplayData.barValues(mk([{ t: 0, rpm: 0 }]), 0);
+        expect(b.egt).toEqual([null, null, null, null]);
+        expect(b.cht).toEqual([null, null, null, null]);
+        expect(b.maxEgt).toEqual({ value: null, cyl: null });
+        expect(b.pctPwr).toBeNull();
     });
     it('gives null for a missing Fuel Flow column and blank CHTs', () => {
         const data = mk([{ t: 0, rpm: 2400 }]);

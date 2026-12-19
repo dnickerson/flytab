@@ -32,6 +32,12 @@ class FlightPlots {
     /** Attention shading: amber at 13 % opacity. */
     static SHADE_ALPHA = 0.13;
     /** vs normal gap band labels (R20): ticks' size and weight, inset from the band's left edge. */
+    /** Chart label for a recorded event cell (FlightRecorder.EVENT_CODES); anything else is cut to 12 characters. */
+    static EVENT_LABELS = { runup_start: 'RUN-UP', runup_end: 'RUN-UP END', mag_L: 'L', mag_R: 'R', mag_BOTH: 'BOTH' };
+    static eventLabel(text) {
+        const s = String(text);
+        return Object.prototype.hasOwnProperty.call(FlightPlots.EVENT_LABELS, s) ? FlightPlots.EVENT_LABELS[s] : s.slice(0, 12).trimEnd();
+    }
     static BAND_FONT = '500 12px Roboto, sans-serif';
     static BAND_PAD_PX = 6;
     /** Actual lines are a trailing average over this window unless smoothing is 'raw'. */
@@ -57,6 +63,7 @@ class FlightPlots {
         this._keyEls = [];                             // per lane: [{ name, side, val, unit, key }] legend key elements
         this._readoutT = null;                         // the cursor's time; null before the first tap
         this._marks = [];                              // attention marks of the open flight (shading)
+        this._events = [];                             // [{ t, text }] run-up / magneto events of the open flight
         this._resid = null;                            // { model, data, cols }: vs normal series of the open flight
         this._smooth = null;                           // { data, half, cols }: 30 s averages of the open flight
         this._chartsModel = null;                      // the model the lanes were drawn with
@@ -683,13 +690,14 @@ class FlightPlots {
             times: data.times,
             alt: alt instanceof Float64Array ? alt : null,
             phases: data.text ? data.text.ml_phase : [],
-            events: FlightAttention.events(data.times, data.text ? data.text.event : []),
+            events: this._events,
             marks,
         };
     }
 
     _buildOverview(data) {
         this._dropOverview();
+        this._events = FlightAttention.events(data.times, data.text ? data.text.event : []);
         if (typeof FlightPlotsOverview === 'undefined') return;
         this._overview = new FlightPlotsOverview(this._overviewEl, { onRange: (r) => this._setRange(r) });
         this._overview.setData(this._stripData(data, []));
@@ -764,6 +772,7 @@ class FlightPlots {
     _dropFlightData() {
         this._data = null;
         this._marks = [];
+        this._events = [];
         this._resid = null;
         this._smooth = null;
         this._chartsModel = null;
@@ -1127,6 +1136,45 @@ class FlightPlots {
                 ctx.restore();
             }
         };
+        // Run-up and magneto marks: a thin dashed vertical line per event in the visible range on
+        // every lane, labelled at the top of the top lane only (a later label that would overlap
+        // the previous one is skipped; its line stays). Drawn under the cursor.
+        const eventsPlugin = {
+            id: 'fpEvents',
+            afterDatasetsDraw(chart) {
+                const evs = self._events;
+                const a = chart.chartArea, x = chart.scales && chart.scales.x;
+                if (!evs || !evs.length || !a || !x) return;
+                const ctx = chart.ctx;
+                ctx.save();
+                ctx.strokeStyle = C.ink2;
+                ctx.lineWidth = 1.5;
+                if (ctx.setLineDash) ctx.setLineDash([5, 4]);
+                let lastRight = -Infinity;
+                const labelled = [];
+                for (const ev of evs) {
+                    if (!(ev.t >= x.min && ev.t <= x.max)) continue;
+                    const px = x.getPixelForValue(ev.t);
+                    if (!(px >= a.left && px <= a.right)) continue;
+                    ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+                    labelled.push({ px, text: FlightPlots.eventLabel(ev.text) });
+                }
+                if (i === 0 && labelled.length) {
+                    if (ctx.setLineDash) ctx.setLineDash([]);
+                    ctx.font = FlightPlots.BAND_FONT;
+                    ctx.fillStyle = C.ink2;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'top';
+                    for (const l of labelled) {
+                        const w = ctx.measureText ? ctx.measureText(l.text).width : l.text.length * 7;
+                        if (l.px + 3 < lastRight + 4) continue;   // would overlap the previous label
+                        ctx.fillText(l.text, l.px + 3, a.top + 2);   // recorded text, drawn as canvas text
+                        lastRight = l.px + 3 + w;
+                    }
+                }
+                ctx.restore();
+            }
+        };
         // Under the lines: in vs normal each stretch without a normal as a grey band with its
         // reason (R20), then each attention mark's span in amber at 13 %, then the zero line of
         // a vs normal axis.
@@ -1248,7 +1296,7 @@ class FlightPlots {
                         ticks: { ...tick(C.muted), maxTicksLimit: 5 } }
                 }
             },
-            plugins: [linesPlugin, shadePlugin, cursorPlugin]
+            plugins: [linesPlugin, shadePlugin, eventsPlugin, cursorPlugin]
         });
     }
 

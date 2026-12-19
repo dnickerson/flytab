@@ -237,17 +237,37 @@ class FlightReplay {
         els.zulu = this._el('span', 'fr-zulu', '—');
         row2.appendChild(els.zulu);
         field('alt', 'ft'); field('gs', 'kt'); field('rpm', 'RPM'); field('mp', 'MP'); field('ff', 'FF');
-        els.cht = this._el('span', 'fr-field');
-        els.cht.appendChild(this._el('span', 'fr-label', 'CHT'));
-        els.chtVal = this._el('span', 'fr-val', '—');
-        els.cht.appendChild(els.chtVal);
-        row2.appendChild(els.cht);
+        {
+            const wrap = this._el('span', 'fr-field');
+            wrap.appendChild(this._el('span', 'fr-label', '%PWR'));
+            els.pwr = this._el('span', 'fr-val fr-pwr', '—');
+            wrap.appendChild(els.pwr);
+            row2.appendChild(wrap);
+        }
+        // Row 3: the four CHTs then the four EGTs; the cylinder number carries a colour square, the value stays ink.
+        const row3 = this._el('div', 'fr-row fr-temps');
+        els.temps = { CHT: [], EGT: [] };
+        for (const group of ['CHT', 'EGT']) {
+            const g = this._el('span', 'fr-group');
+            g.appendChild(this._el('span', 'fr-label', group));
+            for (let k = 1; k <= 4; k++) {
+                const cell = this._el('span', 'fr-cyl');
+                cell.dataset.group = group;
+                cell.appendChild(this._el('span', `fr-cyl-key fr-cyl-key-${k}`, ''));
+                cell.appendChild(this._el('span', 'fr-cyl-n', String(k)));
+                const v = this._el('span', 'fr-val', '—');
+                cell.appendChild(v);
+                els.temps[group].push(v);
+                g.appendChild(cell);
+            }
+            row3.appendChild(g);
+        }
         els.nogps = this._el('span', 'fr-nogps', '');
         row2.appendChild(els.nogps);
         els.follow = this._btn('fr-btn fr-follow', 'Follow replay', () => { this._setFollow(true); this._panToMarker(); });
         els.follow.hidden = true;
         row2.appendChild(els.follow);
-        bar.appendChild(row1); bar.appendChild(row2);
+        bar.appendChild(row1); bar.appendChild(row2); bar.appendChild(row3);
         (this._map().getContainer?.() || document.body).appendChild(bar);
     }
 
@@ -352,7 +372,14 @@ class FlightReplay {
         e.zulu.textContent = FlightPlotsData.formatZulu(this._ms);
         e.alt.textContent = num(vals.altFt); e.gs.textContent = num(vals.gsKt);
         e.rpm.textContent = num(vals.rpm); e.mp.textContent = num(vals.mp, 1); e.ff.textContent = num(vals.ff, 1);
-        e.chtVal.textContent = vals.maxCht.value == null ? '—' : `${Math.round(vals.maxCht.value)} (cyl ${vals.maxCht.cyl})`;
+        e.pwr.textContent = vals.pctPwr == null ? '—' : `${Math.round(vals.pctPwr)}%`;
+        const temps = (group, arr, hot) => arr.forEach((v, i) => {
+            const el = e.temps[group][i];
+            el.textContent = v == null ? '—' : String(Math.round(v));
+            el.classList.toggle('fr-hot', v != null && hot.cyl === i + 1);
+        });
+        temps('CHT', vals.cht, vals.maxCht);
+        temps('EGT', vals.egt, vals.maxEgt);
         e.nogps.textContent = pos.noFix ? 'No GPS position' : '';
         if (!this._scrubDragging) e.scrub.value = String(this._ms);
         this._renderControls();

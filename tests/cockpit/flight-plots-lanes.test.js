@@ -816,3 +816,61 @@ describe('vs normal gaps: grey bands with a reason (R20)', () => {
             expect(src).toContain(`'${r}'`);
     });
 });
+
+describe('run-up and magneto marks on the engine charts', () => {
+    const EV = { 200: 'runup_start', 260: 'runup_end', 262: 'mag_L', 400: 'mag_BOTH', 450: 'mag_R', 590: 'a very long custom event text' };
+    const fake = (ctx, range = fp._range) => ({ ctx, chartArea: { left: 10, right: 1010, top: 0, bottom: 100 },
+        scales: { x: { min: range.min, max: range.max,
+            getPixelForValue: (v) => 10 + (v - range.min) / (range.max - range.min) * 1000 },
+        yLeft: { getPixelForValue: () => 50 } } });
+    const draw = (i, range, chartOver) => {
+        const { ctx, calls } = recCtx();
+        ctx.measureText = (s) => ({ width: String(s).length * 7 });
+        const plugin = fp._charts[i].config.plugins.find((p) => p.id === 'fpEvents');
+        plugin.afterDatasetsDraw({ ...fake(ctx, range), ...chartOver });
+        return calls;
+    };
+    const xs = (calls) => calls.filter((c) => c[0] === 'moveTo').map((c) => c[1]);
+    const labels = (calls) => calls.filter((c) => c[0] === 'fillText').map((c) => c[1]);
+    beforeEach(() => { files[NAME] = flightCsv({ extra: ['event', (i) => EV[i] || ''] }); });
+
+    it('draws a vertical line per in-range event on every lane, with mapped labels on the top lane only', async () => {
+        await fp.open(NAME);
+        expect(fp._events.map((e) => e.text)).toEqual(Object.values(EV));
+        const top = draw(0);
+        expect(xs(top)).toHaveLength(6);
+        expect(xs(top)[0]).toBeCloseTo(10 + (200 / 599) * 1000, 3);
+        // runup_end (260) and mag_L (262) are 3 px apart: the later label is skipped, its line kept
+        expect(labels(top)).toEqual(['RUN-UP', 'RUN-UP END', 'BOTH', 'R', 'a very long']);
+        expect(top).toContainEqual(['set', 'strokeStyle', FlightPlots.COLORS.ink2]);
+        expect(top).toContainEqual(['set', 'lineWidth', 1.5]);
+        const lower = draw(1);
+        expect(xs(lower)).toHaveLength(6);
+        expect(labels(lower)).toEqual([]);
+    });
+
+    it('maps mag_L to L when it does not overlap, and skips events outside the visible range', async () => {
+        await fp.open(NAME);
+        const r = { min: T0 + 255000, max: T0 + 420000 };   // runup_end, mag_L, mag_BOTH
+        const calls = draw(0, r);
+        expect(xs(calls)).toHaveLength(3);
+        expect(labels(calls)).toEqual(['RUN-UP END', 'BOTH']);
+        const wide = draw(0, { min: T0 + 261000, max: T0 + 263000 });
+        expect(labels(wide)).toEqual(['L']);
+    });
+
+    it('a flight with no event column draws nothing and does not throw', async () => {
+        files[NAME] = flightCsv();
+        await fp.open(NAME);
+        expect(fp._events).toEqual([]);
+        expect(draw(0).filter((c) => c[0] === 'moveTo' || c[0] === 'fillText')).toEqual([]);
+    });
+
+    it('the event list is cleared when the flight closes, and runs under the cursor', async () => {
+        await fp.open(NAME);
+        const ids = fp._charts[0].config.plugins.map((p) => p.id);
+        expect(ids.indexOf('fpEvents')).toBeLessThan(ids.indexOf('fpCursor'));
+        fp._dropFlightData();
+        expect(fp._events).toEqual([]);
+    });
+});
