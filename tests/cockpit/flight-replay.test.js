@@ -39,7 +39,8 @@ function setup() {
         layerGroup: (children) => { const g = { children: [...(children || [])], id: layers.length }; layers.push(g); return g; },
         polyline: (latlngs, o) => { const p = { latlngs, o, setLatLngs: vi.fn(function (l) { this.latlngs = l; return this; }) }; polylines.push(p); return p; },
         divIcon: (o) => ({ ...o }),
-        marker: (ll, o) => { const m = { ll, icon: o.icon, setLatLng: vi.fn(function (p) { this.ll = p; return this; }), setIcon: vi.fn(function (i) { this.icon = i; return this; }) }; markers.push(m); return m; },
+        marker: (ll, o) => { const m = { ll, options: { ...o }, setLatLng: vi.fn(function (p) { this.ll = p; return this; }), setIcon: vi.fn(function (i) { this.options.icon = i; return this; }) }; markers.push(m); return m; },
+        DomEvent: { disableClickPropagation: vi.fn() },
     };
     mapObj = {
         container: document.createElement('div'),
@@ -47,7 +48,7 @@ function setup() {
         addLayer: vi.fn(), removeLayer: vi.fn(),
         fitBounds: vi.fn(), panTo: vi.fn(),
         getBounds: () => ({ getSouth: () => 34.9, getNorth: () => 35.1, getWest: () => -80.1, getEast: () => -79.9 }),
-        on: vi.fn((n, f) => { handlers[n] = f; }), off: vi.fn((n) => { delete handlers[n]; }),
+        on: vi.fn((n, f) => { handlers[n] = f; }), off: vi.fn((n, f) => { if (handlers[n] === f) delete handlers[n]; }),
     };
     document.body.appendChild(mapObj.container);
     beginResult = true; onAbortFromMap = null;
@@ -59,7 +60,7 @@ function setup() {
     };
 }
 
-/** vitest's own timers show up in getTimerCount, so tests compare against a baseline. */
+/** jsdom's localStorage storage-event timers show up in getTimerCount, so tests compare against a baseline. */
 const baseTimers = () => vi.getTimerCount();
 const bar = () => document.querySelector('.fr-bar');
 const btn = (text) => [...document.querySelectorAll('.fr-bar button')].find((b) => b.textContent.trim() === text);
@@ -89,7 +90,7 @@ describe('start', () => {
             for (const ring of rings) expect(ring.length).toBeLessThanOrEqual(FlightReplayData.MAX_DRAW_POINTS);
         }
         expect(markers).toHaveLength(1);
-        expect(markers[0].icon.html).toContain('REPLAY');
+        expect(markers[0].options.icon.html).toContain('REPLAY');
         expect(mapObj.fitBounds).toHaveBeenCalledTimes(1);
         expect(bar()).not.toBeNull();
         expect(r.momentMs).toBe(T0);
@@ -149,10 +150,10 @@ describe('playback', () => {
         expect(bar().textContent).not.toContain('No GPS position');
         r.seek(T0 + 70000);
         expect(bar().textContent).toContain('No GPS position');
-        expect(markers[0].icon.className).toContain('fr-marker-grey');
+        expect(markers[0].options.icon.className).toContain('fr-marker-grey');
         r.seek(T0 + 20000);
         expect(bar().textContent).not.toContain('No GPS position');
-        expect(markers[0].icon.className).not.toContain('fr-marker-grey');
+        expect(markers[0].options.icon.className).not.toContain('fr-marker-grey');
         r.stop();
     });
 
@@ -187,9 +188,9 @@ describe('playback', () => {
 
 describe('stop', () => {
     it('clears timers, layer and bar, calls endDebrief once; stop again is a no-op', () => {
+        const before = vi.getTimerCount();
         const r = new FlightReplay(cm);
         r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
-        const before = vi.getTimerCount();
         r.play();
         expect(vi.getTimerCount()).toBe(before + 1);
         r.stop();
@@ -198,7 +199,8 @@ describe('stop', () => {
         expect(bar()).toBeNull();
         expect(cm.endDebrief).toHaveBeenCalledTimes(1);
         expect(cm.endDebrief.mock.calls[0]).toEqual([]);
-        expect(mapObj.off).toHaveBeenCalledWith('dragstart', expect.any(Function));
+        expect(handlers.dragstart).toBeUndefined();   // the exact function `on` added was removed
+        expect(mapObj.off).toHaveBeenCalledWith('dragstart', mapObj.on.mock.calls.find((c) => c[0] === 'dragstart')[1]);
         expect(() => r.stop()).not.toThrow();
         expect(cm.endDebrief).toHaveBeenCalledTimes(1);
     });
@@ -239,7 +241,8 @@ describe('Engine button and abort', () => {
         expect(vi.getTimerCount()).toBe(base);
         expect(mapObj.removeLayer).toHaveBeenCalledWith(layers[0]);
         expect(bar()).toBeNull();
-        expect(mapObj.off).toHaveBeenCalledWith('dragstart', expect.any(Function));
+        expect(handlers.dragstart).toBeUndefined();
+        expect(mapObj.off).toHaveBeenCalledWith('dragstart', mapObj.on.mock.calls.find((c) => c[0] === 'dragstart')[1]);
         expect(onAbort).toHaveBeenCalledTimes(1);
         expect(() => r.stop()).not.toThrow();
         expect(cm.endDebrief).not.toHaveBeenCalled();
@@ -255,5 +258,156 @@ describe('Engine button and abort', () => {
         r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() { throw new Error('x'); } });
         expect(() => onAbortFromMap()).not.toThrow();
         expect(bar()).toBeNull();
+    });
+});
+
+describe('suspend / resume (Engine round trip)', () => {
+    const open = (extra = {}) => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: T0 + 4000, onEngine() {}, onAbort() {}, ...extra });
+        return r;
+    };
+
+    it('suspend: no timer, bar hidden not removed, layer stays, hold kept', () => {
+        const base = baseTimers();
+        const r = open();
+        r.play();
+        r.suspend();
+        expect(vi.getTimerCount()).toBe(base);
+        expect(r.suspended).toBe(true);
+        expect(bar()).not.toBeNull();
+        expect(bar().hidden).toBe(true);
+        expect(mapObj.removeLayer).not.toHaveBeenCalled();
+        expect(cm.endDebrief).not.toHaveBeenCalled();
+        expect(handlers.dragstart).toBeDefined();
+        r.stop();
+    });
+
+    it('resume(t): bar shown, moment is t, still paused; suspend when not active is a no-op', () => {
+        const base = baseTimers();
+        const r = open();
+        r.suspend();
+        expect(r.resume(T0 + 9000)).toBe(true);
+        expect(bar().hidden).toBe(false);
+        expect(r.momentMs).toBe(T0 + 9000);
+        expect(r.suspended).toBe(false);
+        expect(vi.getTimerCount()).toBe(base);
+        r.resume(null);   // not suspended: refused
+        r.stop();
+        expect(() => r.suspend()).not.toThrow();
+        expect(r.resume(T0)).toBe(false);
+    });
+
+    it('resume(null) keeps the current moment', () => {
+        const r = open();
+        r.suspend();
+        expect(r.resume(null)).toBe(true);
+        expect(r.momentMs).toBe(T0 + 4000);
+        r.stop();
+    });
+
+    it('a map abort while suspended tears down, calls onAbort once, and resume is false', () => {
+        const onAbort = vi.fn();
+        const r = open({ onAbort });
+        r.suspend();
+        onAbortFromMap();
+        expect(bar()).toBeNull();
+        expect(mapObj.removeLayer).toHaveBeenCalledWith(layers[0]);
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(r.resume(T0)).toBe(false);
+        expect(cm.endDebrief).not.toHaveBeenCalled();
+    });
+
+    it('stop while suspended tears down normally', () => {
+        const r = open();
+        r.suspend(); r.stop();
+        expect(bar()).toBeNull();
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+    });
+
+    it('the Engine button suspends and passes the moment on', () => {
+        const onEngine = vi.fn();
+        const r = open({ onEngine });
+        btn('Engine').click();
+        expect(r.suspended).toBe(true);
+        expect(onEngine).toHaveBeenCalledWith(T0 + 4000);
+        r.stop();
+    });
+});
+
+describe('minor fixes', () => {
+    it('setIcon is not called again while the icon is unchanged', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        r.seek(T0 + 5000); r.seek(T0 + 6000);
+        expect(markers[0].setIcon).not.toHaveBeenCalled();
+        r.stop();
+    });
+
+    it('a throwing fitBounds does not block a later fit', () => {
+        const r = new FlightReplay(cm), d = makeData(100);
+        mapObj.fitBounds.mockImplementationOnce(() => { throw new Error('x'); });
+        expect(r.start({ data: d, momentMs: null, onEngine() {}, onAbort() {} })).toBe(false);
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+        expect(r.start({ data: d, momentMs: null, onEngine() {}, onAbort() {} })).toBe(true);
+        expect(mapObj.fitBounds).toHaveBeenCalledTimes(2);
+        r.stop();
+    });
+
+    it('single-row segments are not a position: start refuses, nothing added', () => {
+        const d = makeData(3, { times: (t) => { t[1] = t[0] + 60000; t[2] = t[1] + 60000; } });
+        const r = new FlightReplay(cm);
+        expect(r.start({ data: d, momentMs: null, onEngine() {}, onAbort() {} })).toBe(false);
+        expect(cm.beginDebrief).not.toHaveBeenCalled();
+        expect(layers).toHaveLength(0);
+    });
+
+    it('teardown drops the data and the caller closures', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        r.stop();
+        expect(r._data).toBeNull(); expect(r._opts).toBeNull(); expect(r._track).toBeNull(); expect(r._drawn).toBeNull();
+    });
+
+    it('the bar disables Leaflet click propagation', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        expect(L.DomEvent.disableClickPropagation).toHaveBeenCalledWith(bar());
+        r.stop();
+    });
+});
+
+describe('map tap handlers ignore taps that start on the bar', () => {
+    const isTapOnMapOverlay = new Function(read('web/shared/tap-utils.js') + '\nreturn isTapOnMapOverlay;')();
+
+    function touch(type, target, x = 10, y = 10) {
+        const e = new Event(type, { bubbles: true });
+        const t = { clientX: x, clientY: y };
+        e.touches = type === 'touchend' ? [] : [t]; e.changedTouches = [t];
+        target.dispatchEvent(e);
+    }
+
+    // Built like vector-map-layers.js:127-163: capture touchstart (skips overlays), bubble touchend.
+    function wireMapTap(container) {
+        const hits = vi.fn(); let tapStart = null;
+        container.addEventListener('touchstart', (e) => {
+            if (isTapOnMapOverlay(e.target)) { tapStart = null; return; }
+            tapStart = e.touches.length === 1 ? { t: Date.now() } : null;
+        }, { capture: true, passive: true });
+        container.addEventListener('touchend', () => { if (!tapStart) return; tapStart = null; hits(); }, { passive: true });
+        return hits;
+    }
+
+    it('bar button and scrubber taps do not reach the map handler; the bare container does', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        const hits = wireMapTap(mapObj.container);
+        for (const el of [btn('Play'), document.querySelector('.fr-scrub'), bar()]) {
+            touch('touchstart', el); touch('touchend', el);
+        }
+        expect(hits).not.toHaveBeenCalled();
+        touch('touchstart', mapObj.container); touch('touchend', mapObj.container);
+        expect(hits).toHaveBeenCalledTimes(1);
+        r.stop();
     });
 });

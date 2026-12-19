@@ -23,7 +23,8 @@ class FlightReplay {
         this._cm = cockpitMap;
         this._speed = FlightReplay._loadSpeed();
         this._active = false;
-        this._fittedFor = null;
+        this._fitted = new WeakSet();   // fit once per data object, without keeping it alive
+        this._suspended = false;
         this._timer = null;
         this._playing = false;
         this._ms = null;
@@ -49,7 +50,7 @@ class FlightReplay {
         if (this._active) this.stop();
         if (!data || !data.times || !data.times.length) return false;
         const trackObj = FlightReplayData.track(data);
-        const segs = trackObj.segments.filter((s) => s.length >= 1);
+        const segs = trackObj.segments.filter((s) => s.length >= 2);   // as FlightReplayData.hasPosition
         if (!segs.length) return false;
         this._opts = { onEngine, onAbort };
         this._data = data;
@@ -64,9 +65,9 @@ class FlightReplay {
             this._buildBar();
             this._map().on('dragstart', this._onDrag = () => this._setFollow(false));
             this._dragWired = true;
-            if (this._fittedFor !== data) {
-                this._fittedFor = data;
+            if (!this._fitted.has(data)) {
                 this._fit(segs);
+                this._fitted.add(data);   // only after a successful fit
             }
             this._render(false);
         } catch (err) {
@@ -103,6 +104,8 @@ class FlightReplay {
         this._dragWired = false; this._onDrag = null;
         this._layer = this._bar = this._marker = this._flown = null;
         this._els = null; this._shownIcon = null;
+        this._data = this._track = this._drawn = this._pos = this._opts = null;
+        this._ms = null; this._suspended = false;
     }
 
     _map() { return this._cm.map; }
@@ -192,6 +195,7 @@ class FlightReplay {
         for (const ev of ['mousedown', 'touchstart', 'dblclick', 'wheel', 'pointerdown']) {
             bar.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
         }
+        try { if (typeof L !== 'undefined' && L.DomEvent?.disableClickPropagation) L.DomEvent.disableClickPropagation(bar); } catch (_) {}
         const row1 = this._el('div', 'fr-row');
         els.play = this._btn('fr-btn fr-play', 'Play', () => (this._playing ? this.pause() : this.play()));
         row1.appendChild(els.play);
@@ -208,7 +212,9 @@ class FlightReplay {
         row1.appendChild(els.scrub);
         els.engine = this._btn('fr-btn fr-engine', 'Engine', () => {
             this.pause();
-            try { if (this._opts?.onEngine) this._opts.onEngine(this._ms); } catch (err) { this._log(`onEngine failed: ${err?.message || err}`); }
+            this.suspend();
+            const cb = this._opts?.onEngine, ms = this._ms;
+            try { if (cb) cb(ms); } catch (err) { this._log(`onEngine failed: ${err?.message || err}`); }
         });
         row1.appendChild(els.engine);
         const row2 = this._el('div', 'fr-row fr-values');
@@ -239,6 +245,26 @@ class FlightReplay {
     _setFollow(on) {
         this._follow = on;
         if (this._els) this._els.follow.hidden = on;
+    }
+
+    get suspended() { return this._active && this._suspended; }
+
+    /** Hide the bar and pause; layer, marker, hold, listeners and the abort handler stay. */
+    suspend() {
+        if (!this._active) return;
+        this.pause();
+        this._suspended = true;
+        if (this._bar) this._bar.hidden = true;
+    }
+
+    /** Show the bar again at momentMs (null: where it was), paused. False when not active/suspended. */
+    resume(momentMs) {
+        if (!this._active || !this._suspended) return false;
+        this._suspended = false;
+        if (this._bar) this._bar.hidden = false;
+        this._render(false);
+        if (Number.isFinite(momentMs)) this.seek(momentMs);
+        return true;
     }
 
     // ========== Playback ==========
@@ -317,7 +343,7 @@ class FlightReplay {
         if (this._marker && Number.isFinite(pos.lat)) {
             this._marker.setLatLng([pos.lat, pos.lon]);
             const icon = this._icon(pos);
-            if (icon !== this._marker.icon) this._marker.setIcon(icon);
+            if (icon !== this._marker.options?.icon) this._marker.setIcon(icon);
             this._flown.setLatLngs(this._flownLatLngs(pos.idx, pos));
             this._pos = pos;
             if (panIfOut && this._follow && this._playing) this._panIfOutside(pos);
