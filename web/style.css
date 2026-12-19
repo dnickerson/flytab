@@ -13413,8 +13413,9 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
    (Dana 2026-12-10). Spec "The look" (mockups approved 2026-12-13), ruling R2: Roboto, sentence
    case, 12-24 px type at weights 500-700, tabular figures, 48 px title-bar buttons, segmented
    controls 30-48 px. Every colour is declared once below as an --fp- property; Chart.js, which
-   cannot read CSS variables, gets the same values as hex (FlightPlotsData.color, FlightPlotsList). */
-.fp-page {
+   cannot read CSS variables, gets the same values as hex (FlightPlotsData.color, FlightPlotsList).
+   The replay bar (.fr-bar) lives over the map, outside .fp-page, and shares the same tokens. */
+.fp-page, .fr-bar {
     --fp-bg: #ffffff; --fp-panel: #f4f6f8;
     --fp-ink: #15181d; --fp-ink-2: #434b57; --fp-muted: #5f6875;
     --fp-rule: #dfe3e8; --fp-grid: #edf0f3; --fp-amber: #f2a600;
@@ -13567,6 +13568,28 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fp-picker-row { display: block; width: 100%; min-height: var(--touch-min, 56px); text-align: left; padding: 0 12px; margin-bottom: 4px; border: 1px solid var(--fp-rule); border-radius: 8px; background: var(--fp-panel); color: var(--fp-ink); font-size: var(--text-sm); font-weight: 700; }
 .fp-picker-row.fp-picked { border-color: var(--accent); }
 .fp-picker-row.fp-picked::after { content: ' \2713'; color: var(--accent); }
+
+/* Flight debrief replay (cockpit/flight-replay.js): the bar sits over the bottom of the map, above
+   Leaflet's attribution; ground tool, so the Flight Data type scale and --fp-touch targets apply.
+   The marker and track colours are JS constants (Leaflet path options take colour strings). */
+.fr-bar { position: absolute; left: 8px; right: 8px; bottom: 28px; z-index: 1000; padding: 8px 12px; border: 1px solid var(--fp-rule); border-radius: 12px; background: var(--fp-bg); color: var(--fp-ink); font-family: Roboto, var(--font-ui); font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 500; }
+.fr-bar button, .fr-bar input { font-family: inherit; }
+.fr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fr-row + .fr-row { margin-top: 6px; }
+.fr-btn { min-height: var(--fp-touch); min-width: var(--fp-touch); padding: 0 14px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-panel); color: var(--fp-ink); font-size: 15px; font-weight: 600; }
+.fr-btn.fr-on { border-color: var(--accent); color: var(--accent); }
+.fr-scrub { flex: 1; min-width: 160px; min-height: var(--fp-touch); accent-color: var(--accent); }
+.fr-values { gap: 16px; }
+.fr-zulu { font-size: 18px; font-weight: 700; color: var(--fp-ink); }
+.fr-field { display: inline-flex; align-items: baseline; gap: 4px; }
+.fr-label { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
+.fr-val { font-size: 16px; font-weight: 600; color: var(--fp-ink); }
+.fr-nogps { font-size: 15px; font-weight: 700; color: var(--fp-ink-2); }
+.fr-nogps:empty { display: none; }
+.fr-marker { background: transparent; border: 0; }
+.fr-marker-arrow { width: 44px; height: 44px; margin: 0 auto; }
+.fr-marker-label { margin-top: 2px; padding: 0 6px; border: 2px solid; border-radius: 6px; background: Canvas; color: var(--text-primary); font-size: 12px; font-weight: 700; text-align: center; letter-spacing: 0.04em; }
+.fr-marker-grey .fr-marker-arrow { opacity: 0.6; }
 
 /* ========== Power by MP / RPM (cockpit/power-chart-panel.js) ========== */
 .pc-overlay {

@@ -32,6 +32,8 @@ function rules(css) {
 }
 const rule = (sel) => rules(BLOCK).find((r) => r.selector === sel)?.decls || {};
 
+// Ruling R1: the tokens are shared with the debrief replay bar, which lives over the map.
+const FP_TOKENS = '.fp-page, .fr-bar';
 const HEX = /#[0-9a-f]{3,8}\b/i;
 const TOKEN = /^var\(--(fp-[a-z0-9-]+|text-(primary|secondary|label|muted)|accent)\)$/;
 const KEYWORD = new Set(['inherit', 'transparent', 'currentColor', 'none']);
@@ -48,21 +50,21 @@ describe('Flight Data CSS', () => {
     });
 
     it('.fp-page declares every colour once, as --fp-* custom properties, and --fp-touch: 48px', () => {
-        const d = rule('.fp-page');
+        const d = rule(FP_TOKENS);
         const want = { '--fp-bg': '#ffffff', '--fp-panel': '#f4f6f8', '--fp-ink': '#15181d', '--fp-ink-2': '#434b57',
             '--fp-muted': '#5f6875', '--fp-rule': '#dfe3e8', '--fp-grid': '#edf0f3', '--fp-amber': '#f2a600',
             '--fp-cyl-1': '#1b64be', '--fp-cyl-2': '#d4570f', '--fp-cyl-3': '#008a6e', '--fp-cyl-4': '#e05a9e',
             '--fp-slate': '#7c8796', '--fp-touch': '48px' };
         for (const [k, v] of Object.entries(want)) expect(d[k], k).toBe(v);
         for (const [k, v] of Object.entries(d)) if (HEX.test(v)) expect(k.startsWith('--fp-'), k).toBe(true);
-        expect(rules(BLOCK).filter((r) => r.selector === '.fp-page')).toHaveLength(1);
+        expect(rules(BLOCK).filter((r) => r.selector === FP_TOKENS)).toHaveLength(1);
     });
 
     it.each(rules(BLOCK).map((r) => [r.selector, r.decls]))('%s', (selector, d) => {
         if (d['font-family']) expect(d['font-family'] === 'var(--font-ui)' || d['font-family'] === 'inherit' || /^Roboto\b/.test(d['font-family']), `font-family ${d['font-family']}`).toBe(true);
         if (d['font-weight']) expect(Number(d['font-weight']), 'font-weight').toBeGreaterThanOrEqual(500);
         for (const [prop, v] of Object.entries(d)) {
-            if (selector === '.fp-page' && prop.startsWith('--fp-')) continue;   // the one place hex is declared
+            if (selector === FP_TOKENS && prop.startsWith('--fp-')) continue;   // the one place hex is declared
             expect(HEX.test(v), `${prop}: ${v}`).toBe(false);
             expect(/rgba?\(|hsla?\(/.test(v), `${prop}: ${v}`).toBe(false);
             if (prop === 'color') expect(TOKEN.test(v) || KEYWORD.has(v), `color ${v}`).toBe(true);
@@ -73,8 +75,8 @@ describe('Flight Data CSS', () => {
     });
 
     it('the page font is Roboto, numbers in tabular figures', () => {
-        expect(rule('.fp-page')['font-family']).toMatch(/^Roboto\b/);
-        expect(rule('.fp-page')['font-variant-numeric']).toBe('tabular-nums');
+        expect(rule(FP_TOKENS)['font-family']).toMatch(/^Roboto\b/);
+        expect(rule(FP_TOKENS)['font-variant-numeric']).toBe('tabular-nums');
         expect(rule('.fp-page button, .fp-page input')['font-family']).toBe('inherit');
     });
 
@@ -163,7 +165,7 @@ describe('Flight Data chart colours and text', () => {
     });
 
     it("the trend chart's hex constants are the .fp-page custom properties", () => {
-        const d = rule('.fp-page');
+        const d = rule(FP_TOKENS);
         expect(FlightPlotsList.INK).toBe(d['--fp-ink']);
         expect(FlightPlotsList.INK_2).toBe(d['--fp-ink-2']);
         expect(FlightPlotsList.MUTED).toBe(d['--fp-muted']);
@@ -174,14 +176,14 @@ describe('Flight Data chart colours and text', () => {
     });
 
     it("the overview strip's hex constants are the .fp-page custom properties", () => {
-        const d = rule('.fp-page');
+        const d = rule(FP_TOKENS);
         const O = FlightPlotsOverview.COLORS;
         expect(O).toEqual({ bg: d['--fp-bg'], panel: d['--fp-panel'], ink: d['--fp-ink'], ink2: d['--fp-ink-2'],
             muted: d['--fp-muted'], rule: d['--fp-rule'], grid: d['--fp-grid'], amber: d['--fp-amber'] });
     });
 
     it("the lanes' hex constants are the .fp-page custom properties", () => {
-        const d = rule('.fp-page');
+        const d = rule(FP_TOKENS);
         expect(FlightPlots.COLORS).toEqual({ ink: d['--fp-ink'], ink2: d['--fp-ink-2'], muted: d['--fp-muted'],
             grid: d['--fp-grid'], amber: d['--fp-amber'] });
     });

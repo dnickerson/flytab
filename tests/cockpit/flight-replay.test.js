@@ -1,0 +1,259 @@
+/**
+ * FlightReplay: replay layer, REPLAY marker, playback bar and timer on the live map.
+ * Synthetic data only; fake Leaflet and a fake CockpitMap with the Task 2 debrief API.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { readFileSync } from 'fs';
+
+const read = (p) => readFileSync(p, 'utf8');
+global.DiagLog = { log: vi.fn() };
+global.wireTap = (el, fn) => el.addEventListener('click', fn);
+global.FlightPlotsData = new Function(read('web/cockpit/flight-plots-data.js') + '\nreturn FlightPlotsData;')();
+global.FlightReplayData = new Function(read('web/cockpit/flight-replay-data.js') + '\nreturn FlightReplayData;')();
+const FlightReplay = new Function(read('web/cockpit/flight-replay.js') + '\nreturn FlightReplay;')();
+
+const T0 = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+/** n rows at 1 s; heading east along lat 35; optional per-row override. */
+function makeData(n, over = {}) {
+    const times = new Float64Array(n), cols = {};
+    for (const k of ['latitude', 'longitude', 'speed_kts', 'course', 'altitude_ft', 'RPM', 'MP', 'Fuel Flow',
+        'CHT 1', 'CHT 2', 'CHT 3', 'CHT 4']) cols[k] = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        times[i] = T0 + i * 1000;
+        cols.latitude[i] = 35 + (i % 7) * 1e-5;
+        cols.longitude[i] = -80 + i * 0.0002;
+        cols.speed_kts[i] = 100; cols.course[i] = 90; cols.altitude_ft[i] = 3000 + i % 50;
+        cols.RPM[i] = 2400; cols.MP[i] = 24; cols['Fuel Flow'][i] = 9;
+        cols['CHT 1'][i] = 350; cols['CHT 2'][i] = 380; cols['CHT 3'][i] = 360; cols['CHT 4'][i] = 340;
+    }
+    if (over.times) over.times(times);
+    if (over.cols) over.cols(cols);
+    return { times, columns: cols };
+}
+
+let polylines, markers, layers, mapObj, handlers, cm, beginResult, onAbortFromMap;
+function setup() {
+    polylines = []; markers = []; layers = []; handlers = {};
+    global.L = {
+        layerGroup: (children) => { const g = { children: [...(children || [])], id: layers.length }; layers.push(g); return g; },
+        polyline: (latlngs, o) => { const p = { latlngs, o, setLatLngs: vi.fn(function (l) { this.latlngs = l; return this; }) }; polylines.push(p); return p; },
+        divIcon: (o) => ({ ...o }),
+        marker: (ll, o) => { const m = { ll, icon: o.icon, setLatLng: vi.fn(function (p) { this.ll = p; return this; }), setIcon: vi.fn(function (i) { this.icon = i; return this; }) }; markers.push(m); return m; },
+    };
+    mapObj = {
+        container: document.createElement('div'),
+        getContainer() { return this.container; },
+        addLayer: vi.fn(), removeLayer: vi.fn(),
+        fitBounds: vi.fn(), panTo: vi.fn(),
+        getBounds: () => ({ getSouth: () => 34.9, getNorth: () => 35.1, getWest: () => -80.1, getEast: () => -79.9 }),
+        on: vi.fn((n, f) => { handlers[n] = f; }), off: vi.fn((n) => { delete handlers[n]; }),
+    };
+    document.body.appendChild(mapObj.container);
+    beginResult = true; onAbortFromMap = null;
+    cm = {
+        map: mapObj,
+        beginDebrief: vi.fn((cb) => { if (beginResult) onAbortFromMap = cb; return beginResult; }),
+        endDebrief: vi.fn(),
+        debriefBlocked: () => null,
+    };
+}
+
+/** vitest's own timers show up in getTimerCount, so tests compare against a baseline. */
+const baseTimers = () => vi.getTimerCount();
+const bar = () => document.querySelector('.fr-bar');
+const btn = (text) => [...document.querySelectorAll('.fr-bar button')].find((b) => b.textContent.trim() === text);
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date(T0)); localStorage.clear(); setup(); });
+afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers(); });
+
+describe('start', () => {
+    it('returns false and adds nothing when beginDebrief refuses', () => {
+        beginResult = false;
+        const r = new FlightReplay(cm);
+        expect(r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} })).toBe(false);
+        expect(layers).toHaveLength(0);
+        expect(mapObj.addLayer).not.toHaveBeenCalled();
+        expect(bar()).toBeNull();
+        expect(mapObj.fitBounds).not.toHaveBeenCalled();
+    });
+
+    it('builds one layer group, decimated polylines, a REPLAY marker, fits once and shows the bar', () => {
+        const r = new FlightReplay(cm);
+        expect(r.start({ data: makeData(11000), momentMs: null, onEngine() {}, onAbort() {} })).toBe(true);
+        expect(layers).toHaveLength(1);
+        expect(mapObj.addLayer).toHaveBeenCalledTimes(1);
+        expect(polylines.length).toBeGreaterThan(0);
+        for (const p of polylines) {
+            const rings = Array.isArray(p.latlngs[0]) && Array.isArray(p.latlngs[0][0]) ? p.latlngs : [p.latlngs];
+            for (const ring of rings) expect(ring.length).toBeLessThanOrEqual(FlightReplayData.MAX_DRAW_POINTS);
+        }
+        expect(markers).toHaveLength(1);
+        expect(markers[0].icon.html).toContain('REPLAY');
+        expect(mapObj.fitBounds).toHaveBeenCalledTimes(1);
+        expect(bar()).not.toBeNull();
+        expect(r.momentMs).toBe(T0);
+        r.stop();
+    });
+
+    it('a second start with the same data after stop does not fit again; new data does', () => {
+        const r = new FlightReplay(cm), d = makeData(100);
+        r.start({ data: d, momentMs: null, onEngine() {}, onAbort() {} }); r.stop();
+        r.start({ data: d, momentMs: T0 + 5000, onEngine() {}, onAbort() {} });
+        expect(mapObj.fitBounds).toHaveBeenCalledTimes(1);
+        expect(r.momentMs).toBe(T0 + 5000);
+        r.stop();
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        expect(mapObj.fitBounds).toHaveBeenCalledTimes(2);
+        r.stop();
+    });
+
+    it('start while running stops the first replay cleanly, then starts again', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        expect(document.querySelectorAll('.fr-bar')).toHaveLength(1);
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+        expect(mapObj.removeLayer).toHaveBeenCalledTimes(1);
+        r.stop();
+    });
+});
+
+describe('playback', () => {
+    it('16x for 1000 ms advances 16000 ms; at the end it pauses on the last row', () => {
+        const r = new FlightReplay(cm);
+        const base = baseTimers();
+        r.start({ data: makeData(200), momentMs: null, onEngine() {}, onAbort() {} });
+        r.setSpeed(16); r.play();
+        vi.advanceTimersByTime(1000);
+        expect(r.momentMs).toBe(T0 + 16000);
+        vi.advanceTimersByTime(20000);
+        expect(r.momentMs).toBe(T0 + 199000);
+        expect(vi.getTimerCount()).toBe(base);
+        r.stop();
+    });
+
+    it('setSpeed ignores values outside SPEEDS and saves valid ones', () => {
+        const r = new FlightReplay(cm);
+        r.setSpeed(4);
+        expect(localStorage.getItem('flytab_replay_speed')).toBe('4');
+        r.setSpeed(5);
+        expect(localStorage.getItem('flytab_replay_speed')).toBe('4');
+        expect(new FlightReplay(cm)._speed).toBe(4);
+    });
+
+    it('seek into a frozen break greys the marker and the bar reads No GPS position', () => {
+        const d = makeData(200, { cols: (c) => { for (let i = 50; i < 80; i++) { c.latitude[i] = c.latitude[49]; c.longitude[i] = c.longitude[49]; } } });
+        const r = new FlightReplay(cm);
+        r.start({ data: d, momentMs: null, onEngine() {}, onAbort() {} });
+        expect(bar().textContent).not.toContain('No GPS position');
+        r.seek(T0 + 70000);
+        expect(bar().textContent).toContain('No GPS position');
+        expect(markers[0].icon.className).toContain('fr-marker-grey');
+        r.seek(T0 + 20000);
+        expect(bar().textContent).not.toContain('No GPS position');
+        expect(markers[0].icon.className).not.toContain('fr-marker-grey');
+        r.stop();
+    });
+
+    it('the bar shows altitude, ground speed, RPM, MP, FF and the hottest CHT with its cylinder', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
+        const t = bar().textContent;
+        for (const s of ['12:00:03', '2400', '24', '380', '100']) expect(t).toContain(s);
+        expect(t).toMatch(/cyl 2/);
+        r.stop();
+    });
+
+    it('while following, the marker leaving the middle of the map pans without animation; not after a drag', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        r.seek(T0 + 5000);   // lon -80 + 0.001: inside the middle 50%
+        expect(mapObj.panTo).not.toHaveBeenCalled();
+        mapObj.getBounds = () => ({ getSouth: () => 36, getNorth: () => 37, getWest: () => -80.1, getEast: () => -79.9 });
+        r.setSpeed(1); r.play(); vi.advanceTimersByTime(200);
+        expect(mapObj.panTo).toHaveBeenCalledTimes(1);
+        expect(mapObj.panTo.mock.calls[0][1]).toEqual({ animate: false });
+        expect(btn('Follow replay')?.hidden ?? true).toBe(true);
+        handlers.dragstart();
+        expect(btn('Follow replay').hidden).toBe(false);
+        vi.advanceTimersByTime(400);
+        expect(mapObj.panTo).toHaveBeenCalledTimes(1);
+        btn('Follow replay').click();
+        expect(btn('Follow replay').hidden).toBe(true);
+        r.stop();
+    });
+});
+
+describe('stop', () => {
+    it('clears timers, layer and bar, calls endDebrief once; stop again is a no-op', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        const before = vi.getTimerCount();
+        r.play();
+        expect(vi.getTimerCount()).toBe(before + 1);
+        r.stop();
+        expect(vi.getTimerCount()).toBe(before);
+        expect(mapObj.removeLayer).toHaveBeenCalledWith(layers[0]);
+        expect(bar()).toBeNull();
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+        expect(cm.endDebrief.mock.calls[0]).toEqual([]);
+        expect(mapObj.off).toHaveBeenCalledWith('dragstart', expect.any(Function));
+        expect(() => r.stop()).not.toThrow();
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+    });
+
+    it('still removes the bar and ends the debrief when removeLayer throws', () => {
+        const base = baseTimers();
+        mapObj.removeLayer = vi.fn(() => { throw new Error('boom'); });
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() {} });
+        r.play();
+        expect(() => r.stop()).not.toThrow();
+        expect(bar()).toBeNull();
+        expect(cm.endDebrief).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(base);
+    });
+});
+
+describe('Engine button and abort', () => {
+    it('Engine pauses, then calls onEngine with the current moment', () => {
+        const base = baseTimers();
+        const onEngine = vi.fn();
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: T0 + 7000, onEngine, onAbort() {} });
+        r.play();
+        btn('Engine').click();
+        expect(vi.getTimerCount()).toBe(base);
+        expect(onEngine).toHaveBeenCalledWith(T0 + 7000);
+        r.stop();
+    });
+
+    it('a map-fired abort tears everything down and calls the caller onAbort once; stop afterwards is a no-op', () => {
+        const base = baseTimers();
+        const onAbort = vi.fn();
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort });
+        r.play();
+        onAbortFromMap();
+        expect(vi.getTimerCount()).toBe(base);
+        expect(mapObj.removeLayer).toHaveBeenCalledWith(layers[0]);
+        expect(bar()).toBeNull();
+        expect(mapObj.off).toHaveBeenCalledWith('dragstart', expect.any(Function));
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        expect(() => r.stop()).not.toThrow();
+        expect(cm.endDebrief).not.toHaveBeenCalled();
+        onAbortFromMap();
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(5000);
+        expect(mapObj.panTo).not.toHaveBeenCalled();
+    });
+
+    it('an abort survives a throwing removeLayer and a throwing caller onAbort', () => {
+        mapObj.removeLayer = vi.fn(() => { throw new Error('boom'); });
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: null, onEngine() {}, onAbort() { throw new Error('x'); } });
+        expect(() => onAbortFromMap()).not.toThrow();
+        expect(bar()).toBeNull();
+    });
+});
