@@ -40,6 +40,26 @@ class FlightReplayLayers {
         return { t0: null, radar: [], metars: new Map(), seen: new Set(), bad: 0 };
     }
 
+    /** A string of at most max characters, else null. */
+    static _str(v, max) { return typeof v === 'string' && v.length <= max ? v : null; }
+
+    /** One recorded METAR field coerced by type: finite number, boolean, short string, or capped cb_skies. */
+    static _field(k, v) {
+        if (k === 'cb_skies') {
+            if (!Array.isArray(v)) return null;
+            const out = [];
+            for (const s of v.slice(0, 10)) {
+                if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+                out.push({ coverage: FlightReplayLayers._str(s.coverage, 16),
+                    height_ft: FlightReplayLayers._num(s.height_ft) ? s.height_ft : null,
+                    type: FlightReplayLayers._str(s.type, 16) });
+            }
+            return out;
+        }
+        if (FlightReplayLayers._num(v) || typeof v === 'boolean') return v;
+        return FlightReplayLayers._str(v, 64);
+    }
+
     static _num(v) { return typeof v === 'number' && Number.isFinite(v); }
 
     /** Adds one weather-file line to w. */
@@ -80,16 +100,19 @@ class FlightReplayLayers {
         }
         // metar
         if (typeof o.icao !== 'string' || !/^[A-Z0-9]{3,4}$/.test(o.icao)) return;
-        const key = o.icao + '|' + o.observed_at;
+        const obs = FlightReplayLayers._str(o.observed_at, 64);
+        const raw = typeof o.raw === 'string' ? o.raw.slice(0, 1000) : '';
+        // Dedupe on the observation time; without one (the recorder writes null) on the raw text.
+        const key = o.icao + '|' + (obs !== null && obs !== '' ? 'o:' + obs : 'r:' + raw);
         if (w.seen.has(key)) return;
         w.seen.add(key);
         const cat = FlightReplayLayers._CATS.includes(o.cat) ? o.cat : null;
-        const src = (o.decoded && typeof o.decoded === 'object') ? o.decoded : o;
+        const src = (o.decoded && typeof o.decoded === 'object' && !Array.isArray(o.decoded)) ? o.decoded : o;
         const decoded = {};
-        for (const k of FlightReplayLayers._DECODED) decoded[k] = src[k] !== undefined ? src[k] : (o[k] !== undefined ? o[k] : null);
+        for (const k of FlightReplayLayers._DECODED) decoded[k] = FlightReplayLayers._field(k, src[k] !== undefined ? src[k] : o[k]);
+        decoded.observed_at = obs;
         decoded.flight_category = cat;
-        const rec = { ms, icao: o.icao, raw: typeof o.raw === 'string' ? o.raw.slice(0, 1000) : '',
-            observedAt: o.observed_at === undefined ? null : o.observed_at, cat, decoded };
+        const rec = { ms, icao: o.icao, raw, observedAt: obs, cat, decoded };
         let arr = w.metars.get(o.icao);
         if (!arr) { arr = []; w.metars.set(o.icao, arr); }
         let i = arr.length;
@@ -172,6 +195,7 @@ class FlightReplayRadar {
     }
 
     at(ms) {
+        if (!Number.isFinite(ms)) return { blocks: this._map, changed: false };
         if (ms < this._lastMs) { this._idx = 0; this._map = new Map(); }
         this._lastMs = ms;
         let changed = false;

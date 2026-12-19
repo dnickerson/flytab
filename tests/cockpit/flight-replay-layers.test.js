@@ -77,6 +77,44 @@ describe('weather lines', () => {
         expect(c.cat).toBeNull();
         expect(c.raw.length).toBe(1000);
     });
+    it('sanitises decoded fields and observed_at by type and size', () => {
+        const w = L.newWeather();
+        L.addWeatherLine(w, header(0));
+        L.addWeatherLine(w, metar(1, 'KLKR', 'y'.repeat(100000), {
+            wind_dir: 'z'.repeat(100000), wind_speed: { a: 1 }, wind_gust: [1, [2]], temp_c: Infinity,
+            wind_variable: true, visibility_sm: 10, altimeter: 29.92,
+            cb_skies: [{ coverage: 'SCT', height_ft: 2500, type: 'CB' }, { coverage: 'x'.repeat(5000), height_ft: 'a', type: {} }, 'junk',
+                ...Array.from({ length: 50 }, () => ({ coverage: 'FEW', height_ft: 3000, type: 'TCU' }))],
+        }));
+        const r = w.metars.get('KLKR')[0];
+        expect(r.observedAt).toBeNull();
+        expect(r.decoded.observed_at).toBeNull();
+        expect(r.decoded.wind_dir).toBeNull();
+        expect(r.decoded.wind_speed).toBeNull();
+        expect(r.decoded.wind_gust).toBeNull();
+        expect(r.decoded.temp_c).toBeNull();
+        expect(r.decoded.wind_variable).toBe(true);
+        expect(r.decoded.visibility_sm).toBe(10);
+        expect(r.decoded.altimeter).toBe(29.92);
+        expect(r.decoded.cb_skies.length).toBeLessThanOrEqual(10);
+        expect(r.decoded.cb_skies[0]).toEqual({ coverage: 'SCT', height_ft: 2500, type: 'CB' });
+        for (const s of r.decoded.cb_skies) {
+            expect(s.coverage === null || s.coverage.length <= 16).toBe(true);
+            expect(s.height_ft === null || Number.isFinite(s.height_ft)).toBe(true);
+        }
+        expect(JSON.stringify(r.decoded).length).toBeLessThan(5000);
+    });
+    it('keeps every report that has no observed_at, deduping on raw', () => {
+        const w = L.newWeather();
+        L.addWeatherLine(w, header(0));
+        L.addWeatherLine(w, metar(1, 'KLKR', null, { raw: 'FIRST' }));
+        L.addWeatherLine(w, metar(2, 'KLKR', null, { raw: 'SECOND' }));
+        L.addWeatherLine(w, metar(3, 'KLKR', null, { raw: 'SECOND' }));
+        L.addWeatherLine(w, metar(4, 'KLKR', '', { raw: 'THIRD' }));
+        expect(w.metars.get('KLKR').map((m) => m.raw)).toEqual(['FIRST', 'SECOND', 'THIRD']);
+        expect(L.metarAt(w, 'KLKR', 2500).raw).toBe('SECOND');
+        expect(w.metars.get('KLKR')[0].observedAt).toBeNull();
+    });
     it('ignores other types, counts truncated lines and data before a header', () => {
         const w = L.newWeather();
         L.addWeatherLine(w, nex(1, [blk(1, 1, 1)]));
@@ -154,6 +192,16 @@ describe('FlightReplayRadar', () => {
         x.at(130000); x.at(10000);
         const seeked = x.at(130000);
         expect(snap(seeked)).toEqual(snap(new FlightReplayRadar(mkRecords()).at(130000)));
+    });
+    it('treats a non-finite ms as no change and keeps backward seeks working', () => {
+        const x = new FlightReplayRadar(mkRecords());
+        x.at(130000);
+        for (const bad of [NaN, undefined, Infinity]) {
+            const r = x.at(bad);
+            expect(r.changed).toBe(false);
+            expect(r.blocks.size).toBe(2);
+        }
+        expect([...x.at(10000).blocks.keys()]).toEqual(['regional,35,-80']);
     });
     it('reports changed only when something was applied or expired', () => {
         const x = new FlightReplayRadar(mkRecords());
