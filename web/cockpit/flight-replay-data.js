@@ -78,11 +78,19 @@ class FlightReplayData {
         const segs = trackObj.segments;
         if (!segs.length) return { idx: -1, lat: null, lon: null, course: null, noFix: true };
         const idx = FlightPlotsData.indexAt(data.times, ms);
-        const inSeg = segs.some((s) => idx >= s[0] && idx <= s[s.length - 1]);
+        const times = data.times;
+        let inSeg = segs.some((s) => idx >= s[0] && idx <= s[s.length - 1]);
+        let bound = idx - 1;   // last row eligible as the held position
+        const lo = times[idx] <= ms ? idx : idx - 1;   // last row at or before ms
+        if (lo >= 0 && lo + 1 < times.length && times[lo] < ms && ms < times[lo + 1]
+            && times[lo + 1] - times[lo] > FlightPlotsData.GAP_MS) {
+            inSeg = false;   // inside a time gap: no fix, hold the row before it
+            bound = lo;
+        }
         let row = idx;
         if (!inSeg) {
             row = segs[0][0];   // none before ms: the first segment row
-            for (const s of segs) for (const r of s) if (r < idx) row = r;   // else the last one before
+            for (const s of segs) for (const r of s) if (r <= bound) row = r;   // else the last one before
         }
         const course = data.columns.course ? FlightReplayData._finiteOrNull(data.columns.course[row]) : null;
         return { idx, lat: data.columns.latitude[row], lon: data.columns.longitude[row], course, noFix: !inSeg };
@@ -91,6 +99,7 @@ class FlightReplayData {
     /** Playback clock: ms + wallMs * speed; a gap over GAP_MS is crossed, not waited out; { ms, ended }. */
     static advance(data, ms, wallMs, speed) {
         const times = data.times;
+        if (!times.length) return { ms, ended: true };
         const last = times[times.length - 1];
         let next = ms + wallMs * speed;
         if (next >= last) return { ms: last, ended: true };

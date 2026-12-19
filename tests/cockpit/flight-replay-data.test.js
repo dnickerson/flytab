@@ -105,12 +105,27 @@ describe('positionAt', () => {
         expect(p.lat).toBeCloseTo(40.0002, 6);
     });
     it('holds the last good row inside a frozen break', () => {
-        const rows = Array.from({ length: 9 }, (_, i) => ({ t: i * 1000, lat: 40, lon: -100, gs: 120 }));
+        // moves for 3 s, then freezes at row 2's position: rows 2..7 hold, rows 8+ are cut
+        const rows = Array.from({ length: 12 }, (_, i) => ({ t: i * 1000, lat: 40 + Math.min(i, 2) * 0.001, lon: -100, gs: 120 }));
         const data = mk(rows);
-        const p = FlightReplayData.positionAt(data, FlightReplayData.track(data), T0 + 7000);
+        const tr = FlightReplayData.track(data);
+        expect(tr.segments).toEqual([[0, 1, 2, 3, 4, 5, 6, 7]]);
+        const p = FlightReplayData.positionAt(data, tr, T0 + 10000);
         expect(p.noFix).toBe(true);
-        expect(p.idx).toBe(7);
-        expect(p.lat).toBe(40);
+        expect(p.idx).toBe(10);
+        expect(p.lat).toBe(data.columns.latitude[7]);
+        expect(p.lon).toBe(-100);
+    });
+    it('is no-fix inside a 60 s time gap, at the row before it', () => {
+        const rows = secs(6);
+        for (let i = 3; i < 6; i++) rows[i].t += 60000;
+        const data = mk(rows);
+        const p = FlightReplayData.positionAt(data, FlightReplayData.track(data), T0 + 30000);
+        expect(p.noFix).toBe(true);
+        expect(p.lat).toBe(data.columns.latitude[2]);
+        expect(p.lon).toBe(-100);
+        // exactly on a row at the far side of the gap is a fix again
+        expect(FlightReplayData.positionAt(data, FlightReplayData.track(data), T0 + 63000).noFix).toBe(false);
     });
     it('uses the first segment row before the track starts', () => {
         const rows = secs(4);
@@ -135,6 +150,9 @@ describe('advance', () => {
     });
     it('jumps a gap to the later row', () => {
         expect(FlightReplayData.advance(data, T0 + 1000, 1000, 16).ms).toBe(T0 + 62000);
+    });
+    it('with no rows returns ended', () => {
+        expect(FlightReplayData.advance({ times: [], columns: {} }, T0, 1000, 4)).toEqual({ ms: T0, ended: true });
     });
     it('clamps to the end', () => {
         expect(FlightReplayData.advance(data, T0 + 63000, 5000, 60)).toEqual({ ms: T0 + 64000, ended: true });
