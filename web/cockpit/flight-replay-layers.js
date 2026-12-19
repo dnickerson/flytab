@@ -46,17 +46,26 @@ class FlightReplayLayers {
             let buf = '';
             let aborted = false;
             let onAbort = null;
-            const abortP = signal ? new Promise((r) => { onAbort = () => { aborted = true; r('abort'); }; signal.addEventListener('abort', onAbort, { once: true }); }) : null;
             let status = 'ok';
+            let ended = false;   // set once the loop and the trailing line are done without a throw
+            if (signal) {
+                // Abort cancels the reader, so a pending read() resolves done; the checks below then report
+                // 'part'. No promise is raced against the abort: one long-lived abort promise in every race
+                // kept each read's chunk reachable until the load ended (the byte caps bounded nothing).
+                onAbort = () => {
+                    aborted = true;
+                    try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_) { /* ignore */ }
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (signal.aborted) onAbort();
+            }
             try {
                 for (;;) {
                     let timer;
                     const stallP = new Promise((r) => { timer = setTimeout(() => r('stall'), stallMs); timers.add(timer); });
-                    const racers = [reader.read(), stallP];
-                    if (abortP) racers.push(abortP);
-                    const got = await Promise.race(racers);
+                    const got = await Promise.race([reader.read(), stallP]);
                     clearTimeout(timer); timers.delete(timer);
-                    if (got === 'stall' || got === 'abort' || aborted || (signal && signal.aborted)) { status = 'part'; break; }
+                    if (got === 'stall' || aborted || (signal && signal.aborted)) { status = 'part'; break; }
                     if (got.done) break;
                     bytes += got.value.length;
                     buf += dec.decode(got.value, { stream: true });
@@ -77,9 +86,11 @@ class FlightReplayLayers {
                     const last = buf.endsWith('\r') ? buf.slice(0, -1) : buf;
                     if (last.trim()) onLine(last);
                 }
+                ended = true;
             } finally {
                 if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-                if (status !== 'ok') { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_) { /* ignore */ } }
+                // An early stop, or a throw (onLine, decode): release the stream.
+                if (status !== 'ok' || !ended) { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_) { /* ignore */ } }
             }
             return { status, bytes };
         } catch (e) {
@@ -329,9 +340,14 @@ class FlightReplayRadar {
 
     at(ms) {
         if (!Number.isFinite(ms)) return { blocks: this._map, changed: false };
-        if (ms < this._lastMs) { this._idx = 0; this._map = new Map(); }
-        this._lastMs = ms;
         let changed = false;
+        if (ms < this._lastMs) {
+            // A backward seek rebuilds from the start; clearing a non-empty map is a change even when no
+            // record applies yet (a seek to before the first record).
+            if (this._map.size) changed = true;
+            this._idx = 0; this._map = new Map();
+        }
+        this._lastMs = ms;
         while (this._idx < this._records.length && this._records[this._idx].ms <= ms) {
             for (const b of this._records[this._idx].blocks) {
                 this._map.set(`${FisbNexrad._productOf(b)},${b.latN},${b.lonW}`, b);

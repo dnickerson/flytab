@@ -110,6 +110,68 @@ describe('streamLines', () => {
         expect(r.status).toBe('part');
         expect(got).toEqual(['a']);
     });
+    it('abort while a read is pending: cancels the reader at once, the read resolves done, status part', async () => {
+        // Like a real ReadableStream reader: a pending read() resolves { done: true } when cancel() is called.
+        let pending = null;
+        let reads = 0;
+        const cancel = vi.fn(() => { if (pending) { pending({ done: true, value: undefined }); pending = null; } return Promise.resolve(); });
+        const q = [enc.encode('a\n')];
+        globalThis.fetch = vi.fn(async () => ({
+            ok: true, status: 200, headers: { get: () => null },
+            body: { getReader: () => ({
+                read: () => { reads++; return q.length ? Promise.resolve({ done: false, value: q.shift() }) : new Promise((r) => { pending = r; }); },
+                cancel,
+            }) },
+        }));
+        const ac = new AbortController();
+        const got = [];
+        const p = L.streamLines('u', { maxBytes: 1000, stallMs: 60000, signal: ac.signal, onLine: (l) => got.push(l) });
+        await vi.waitFor(() => expect(pending).not.toBeNull());   // paused on the second read
+        expect(reads).toBe(2);
+        ac.abort();
+        expect(cancel).toHaveBeenCalled();                          // by the abort listener itself, not later
+        const r = await p;                                          // does not wait for the 60 s stall timer
+        expect(r.status).toBe('part');
+        expect(got).toEqual(['a']);
+    });
+    it('removes its abort listener when the stream ends', async () => {
+        const ac = new AbortController();
+        const add = vi.spyOn(ac.signal, 'addEventListener');
+        const rem = vi.spyOn(ac.signal, 'removeEventListener');
+        useFetch(() => resp(['a\n']));
+        expect((await L.streamLines('u', { maxBytes: 1000, stallMs: 1000, signal: ac.signal, onLine() {} })).status).toBe('ok');
+        const fn = add.mock.calls.find((c) => c[0] === 'abort')[1];
+        expect(rem).toHaveBeenCalledWith('abort', fn);
+    });
+    it('cancels the reader when onLine throws, and still resolves', async () => {
+        const cancel = vi.fn();
+        useFetch(() => resp(['a\nb\n', 'c\n'], { cancel }));
+        const r = await L.streamLines('u', { maxBytes: 1000, stallMs: 1000, onLine: () => { throw new Error('boom'); } });
+        expect(cancel).toHaveBeenCalled();
+        expect(r.status).toBe('part');
+    });
+    it('with a signal, read chunks are not kept until the load ends (memory stays bounded)', async () => {
+        // A full GC after every line; the ArrayBuffer memory must not grow with the bytes read.
+        // Before the fix it grew by one chunk per read (30 MiB here); without the signal it never did.
+        const v8 = await import('node:v8');
+        const vm = await import('node:vm');
+        v8.setFlagsFromString('--expose-gc');
+        const gc = vm.runInNewContext('gc');
+        const MiB = 1048576, N = 30;
+        let i = 0;
+        const body = new ReadableStream({ pull(c) {
+            if (i++ >= N) { c.close(); return; }
+            const u = new Uint8Array(MiB).fill(120); u[MiB - 1] = 10; c.enqueue(u);
+        } }, { highWaterMark: 0 });
+        globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, headers: { get: () => null }, body }));
+        const seen = [];
+        const ac = new AbortController();
+        const r = await L.streamLines('u', { maxBytes: 100 * MiB, stallMs: 15000, signal: ac.signal,
+            onLine: () => { gc(); seen.push(process.memoryUsage().arrayBuffers); } });
+        expect(r.status).toBe('ok');
+        expect(seen.length).toBe(N);
+        expect((seen[N - 1] - seen[0]) / MiB).toBeLessThan(5);
+    });
     it('does not deliver a truncated trailing fragment when it stops early', async () => {
         useFetch(() => resp(['aa\nbb', 'cc']));
         const got = [];

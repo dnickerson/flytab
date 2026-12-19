@@ -210,6 +210,17 @@ describe('FlightReplayRadar', () => {
         expect(x.at(2000).changed).toBe(false);
         expect(x.at(900001).changed).toBe(true); // A (received 0) expired
     });
+    it('a backward seek to before the first record that empties the map reports changed', () => {
+        const x = new FlightReplayRadar(mkRecords().slice(1));   // first record at 60000
+        expect(x.at(70000).blocks.size).toBe(1);
+        const r = x.at(10000);
+        expect(r.blocks.size).toBe(0);
+        expect(r.changed).toBe(true);
+        expect(x.at(10000).changed).toBe(false);                 // nothing to clear the second time
+        const e = new FlightReplayRadar(mkRecords().slice(1));
+        e.at(20000);                                              // empty already
+        expect(e.at(10000).changed).toBe(false);                  // clearing an empty map is no change
+    });
 });
 
 describe('metarAt / stationCats', () => {
