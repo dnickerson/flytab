@@ -115,7 +115,7 @@ Dana chose **1** (2026-12-19, "yes").
 **Traffic.**
 - Draw in a `L.layerGroup` owned by the replay.
 - Each target is an `L.marker` with an `L.divIcon` of class `fr-traffic`. Its arrow comes from `CockpitMap._trafficSvg(hdg, colour, false)`, which only takes numbers and a colour constant.
-- Altitude (relative, in hundreds of ft, like the live map) and callsign are added as DOM nodes with `textContent`, never as HTML.
+- Altitude (relative, in whole feet with a sign, like the live map) and callsign are added as DOM nodes with `textContent`, never as HTML.
 - Markers are kept by `icao` and moved, not rebuilt, as the live map does.
 - `interactive: false`, so a tap goes to the map as usual.
 
@@ -124,7 +124,7 @@ Dana chose **1** (2026-12-19, "yes").
 - Drawn with the live `FisbNexrad` instance's `_drawToTarget({map, canvas, ctx}, ['conus','regional'], blockMap)`, as `RadarPage` already does. It reads only `_opacity` from the instance and writes nothing to it for a non-main target.
 - Redraw when the block map changes and on map `moveend` / `zoomend` / `resize`. Not every tick. The handlers must tolerate running during teardown: on a fail-safe abort, `endDebrief`'s `setView` fires `moveend` before the replay's teardown.
 - The replay's canvas is sized and positioned by the replay itself (the live canvas is twice the map size) and never uses the class `fisb-nexrad-canvas`, which the live hide targets. `_drawToTarget` sets `canvas.style.transform` on it.
-- If `window.app.fisbNexrad` is missing, the WEATHER switch shows `NONE`.
+- If `window.app.fisbNexrad` is missing, the radar is not drawn; METAR dots still are.
 
 **Order on the map, bottom to top:** chart tiles, recorded radar, the replay track, recorded traffic, the REPLAY marker, the bar.
 
@@ -166,8 +166,8 @@ Files touched for the hide: `map.js` (class add/remove, two `className`s, the tr
 **In effect at ms:** the station's latest report with `ms <= replay ms` (received, not observed, time: what the pilot could have seen). None: no report.
 
 **Airport panel.**
-- `AirportPopup` gets one hook: `setReplayWx(fn)`, where `fn(icao)` returns `null` when no replay is on the map (then the panel is exactly as today), or `{ atMs, metar }` (`metar` null when none was received yet) during a replay. `FlightReplay` sets it on start and clears it in its teardown; the hook also returns null whenever `cockpitMap.isDebriefing()` is false, so a missed clear cannot leave recorded weather showing.
-- During a replay the WX section shows a heading **RECORDED · METAR in effect at HH:MMZ** and the recorded METAR through the panel's existing METAR rendering, with its age at that moment; or "No METAR from KXYZ received by HH:MMZ on this flight." No TAF is shown, and the live sources (cache, internet, FIS-B, the TAF fetch and the network and FIS-B listeners) are not consulted or started for that panel.
+- `AirportPopup` gets one hook: `setReplayWx(fn)`, where `fn(icao)` returns `null` when no replay is on the map (then the panel is exactly as today), or `{ atMs, metar, loading }` during a replay: `metar` null when none was received yet, `loading` true until the replay's recorded-file load has resolved (false after, whatever its result). The replay calls the panel's `replayMomentChanged()` when that load resolves, as well as on every moment change. `FlightReplay` sets it on start and clears it in its teardown; the hook also returns null whenever `cockpitMap.isDebriefing()` is false, so a missed clear cannot leave recorded weather showing.
+- During a replay the WX section shows a heading **RECORDED · METAR in effect at HH:MMZ** and the recorded METAR through the panel's existing METAR rendering, with its age at that moment; or "No METAR from KXYZ received by HH:MMZ on this flight." While `loading` is true it shows "Recorded weather is loading…" instead. No TAF is shown, and the live sources (cache, internet, FIS-B, the TAF fetch and the network and FIS-B listeners) are not consulted or started for that panel.
 - While the panel is open and the replay moves past a newer report for that station, the WX section re-renders.
 - When the replay ends (any exit, including the fail-safe abort), a panel that is showing recorded weather is closed.
 - The three tap handlers in `app.js` are not changed. The airport-tap regression rule still applies, because the panel changes: a normal airport tap must be confirmed on the tablet both with and without a replay on.

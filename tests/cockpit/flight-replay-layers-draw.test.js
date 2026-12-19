@@ -52,6 +52,10 @@ const TRAFFIC = [
         { icao: 'BBBBBB', cs: '<b>x', lat: 35.2, lon: -79.5, altFt: 3200, hdg: 180 },
         { icao: 'CCCCCC', cs: 'HIGH1', lat: 35.1, lon: -79.9, altFt: 12000, hdg: 0 },
     ] }),
+    JSON.stringify({ t: 8, ts: T0 + 8000, targets: [   // A1B2C3 moved; BBBBBB where it was
+        { icao: 'A1B2C3', cs: 'N12', lat: 35.003, lon: -79.997, altFt: 3300, hdg: 90 },
+        { icao: 'BBBBBB', cs: '<b>x', lat: 35.2, lon: -79.5, altFt: 3200, hdg: 180 },
+    ] }),
 ].join('\n') + '\n';
 const WEATHER = [
     JSON.stringify({ version: 1, t0: T0 / 1000 }),
@@ -99,7 +103,8 @@ function setup() {
         container: document.createElement('div'),
         getContainer() { return this.container; },
         getPanes: () => ({ overlayPane }),
-        getSize: () => ({ x: 800, y: 600 }),
+        size: { x: 800, y: 600 },
+        getSize() { return { ...this.size }; },
         addLayer: vi.fn(), removeLayer: vi.fn(),
         fitBounds: vi.fn(), panTo: vi.fn(),
         getBounds: () => ({ getSouth: () => 34.9, getNorth: () => 35.1, getWest: () => -80.1, getEast: () => -79.9 }),
@@ -253,9 +258,29 @@ describe('traffic', () => {
         r.seek(T0 + 6000);
         expect(trafficMarkers()).toHaveLength(tm.length);   // no new markers
         for (const m of tm) expect(m.setIcon).not.toHaveBeenCalled();
-        expect(tm[0].setLatLng).toHaveBeenCalled();
-        r.seek(T0 + 20000);   // 18 s after the only snapshot: none shown
+        r.seek(T0 + 8000);   // the next snapshot: the target that moved is moved, the other is not
+        const byIcao = (i) => tm.find((m) => m.options.icon.html.dataset.icao === i);
+        expect(byIcao('A1B2C3').setLatLng).toHaveBeenCalledWith([35.003, -79.997]);
+        expect(byIcao('BBBBBB').setLatLng).not.toHaveBeenCalled();
+        expect(trafficMarkers()).toHaveLength(tm.length);
+        r.seek(T0 + 30000);   // 22 s after the last snapshot: none shown
         expect(trafficGroup()).toBeUndefined();
+        r.stop();
+    });
+
+    it('two ticks at the same snapshot, own position and settings do no marker work; a new own position does', async () => {
+        const r = open();
+        await loaded();
+        const tm = trafficMarkers();
+        const calls = () => tm.reduce((a, m) => a + m.setLatLng.mock.calls.length + m.setIcon.mock.calls.length, 0);
+        const n = calls();
+        r.seek(T0 + 5000); r.seek(T0 + 5000);   // same moment as the draw at load
+        expect(calls()).toBe(n);
+        r.seek(T0 + 6000);   // own position moved: restyled, but the targets did not move
+        expect(tm.reduce((a, m) => a + m.setLatLng.mock.calls.length, 0)).toBe(0);
+        cm._showTrafficAlt = false;   // a label setting change is redrawn
+        r.seek(T0 + 6000);
+        expect(tm.some((m) => m.setIcon.mock.calls.length > 0)).toBe(true);
         r.stop();
     });
 
@@ -279,8 +304,10 @@ describe('traffic', () => {
         await loaded();
         expect(sw('traffic').textContent).toBe('TRAFFIC NONE');
         expect(sw('traffic').disabled).toBe(true);
-        sw('traffic').click();   // ignored
+        r._toggleLayer('traffic');   // the guard itself (jsdom's click() on a disabled button dispatches nothing)
         expect(localStorage.getItem('flytab_replay_traffic')).toBeNull();
+        expect(trafficMarkers()).toHaveLength(0);
+        expect(sw('traffic').textContent).toBe('TRAFFIC NONE');
         expect(sw('weather').textContent).toBe('WEATHER');
         expect(canvas()).not.toBeNull();
         expect(circles).toHaveLength(1);
@@ -332,6 +359,24 @@ describe('weather', () => {
         r.stop();
     });
 
+    it('switch taps while the load is pending are refused (the switch is … and disabled); the saved state applies at the load', async () => {
+        let release;
+        const gate = new Promise((res) => { release = res; });
+        const inner = fetchImpl;
+        fetchImpl = (url) => gate.then(() => inner(url));
+        localStorage.setItem('flytab_replay_weather', '0');
+        const r = open();
+        expect(sw('weather').disabled).toBe(true);
+        r._toggleLayer('weather');
+        expect(localStorage.getItem('flytab_replay_weather')).toBe('0');
+        release();
+        await loaded();
+        expect(canvas()).toBeNull();
+        expect(circles).toHaveLength(0);
+        expect(sw('weather').classList.contains('fr-on')).toBe(false);
+        r.stop();
+    });
+
     it('a saved 0 keeps WEATHER off at start', async () => {
         localStorage.setItem('flytab_replay_weather', '0');
         const r = open();
@@ -351,8 +396,12 @@ describe('weather', () => {
         expect(d.mock.calls.length).toBe(n);
         r.seek(T0 + 60000);   // the t=50 record
         expect(d.mock.calls.length).toBe(n + 1);
-        handlers.moveend(); handlers.zoomend(); handlers.resize();
+        handlers.moveend(); handlers.zoomend();
+        mapObj.size = { x: 1280, y: 720 };
+        handlers.resize();
         expect(d.mock.calls.length).toBe(n + 4);
+        expect(canvas().getAttribute('width')).toBe('1280');
+        expect(canvas().getAttribute('height')).toBe('720');
         r.seek(T0 + 500);   // back before the first record: the canvas is cleared (an empty block map)
         expect(d.mock.calls.length).toBe(n + 5);
         expect(d.mock.calls[n + 4][2].size).toBe(0);
@@ -392,6 +441,19 @@ describe('weather', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('a resize made while suspended (Engine view) resizes the canvas at resume', async () => {
+        const r = open();
+        await loaded();
+        r.suspend();
+        mapObj.size = { x: 1280, y: 720 };
+        handlers.resize();
+        expect(canvas().getAttribute('width')).toBe('800');   // not drawn while suspended
+        r.resume(null);
+        expect(canvas().getAttribute('width')).toBe('1280');
+        expect(canvas().getAttribute('height')).toBe('720');
+        r.stop();
+    });
+
     it('without the live FisbNexrad the radar is skipped but the dots still draw; WEATHER is not NONE', async () => {
         delete window.app.fisbNexrad;
         const r = open();
@@ -404,13 +466,42 @@ describe('weather', () => {
 });
 
 describe('metarFor and the airport panel hooks', () => {
+    it('reports loading until the load resolves, then refreshes the airport panel once loaded', async () => {
+        let release;
+        const gate = new Promise((res) => { release = res; });
+        const inner = fetchImpl;
+        fetchImpl = (url) => gate.then(() => inner(url));
+        const r = open();
+        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: true });
+        const moments = window.app.airportPopup.replayMomentChanged.mock.calls.length;
+        release();
+        await loaded();
+        expect(window.app.airportPopup.replayMomentChanged.mock.calls.length).toBe(moments + 1);
+        expect(r.metarFor('KLKR')).toMatchObject({ metar: { raw: 'RAW1' }, loading: false });
+        r.stop();
+    });
+
+    it('a failed or absent load is not loading', async () => {
+        const r = open({ name: '../x.csv' });
+        expect(r.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false });
+        r.stop();
+        const orig = FlightReplayLayers.load;
+        FlightReplayLayers.load = () => Promise.reject(new Error('boom'));
+        try {
+            const r2 = open();
+            await vi.waitFor(() => expect(sw('weather').textContent).toBe('WEATHER NONE'));
+            expect(r2.metarFor('KLKR')).toEqual({ atMs: T0 + 5000, metar: null, loading: false });
+            r2.stop();
+        } finally { FlightReplayLayers.load = orig; }
+    });
+
     it('returns the record in effect at the moment, and null after stop', async () => {
         const r = open();
         await loaded();
-        expect(r.metarFor('KLKR')).toMatchObject({ atMs: T0 + 5000, metar: { raw: 'RAW1', cat: 'VFR' } });
+        expect(r.metarFor('KLKR')).toMatchObject({ atMs: T0 + 5000, metar: { raw: 'RAW1', cat: 'VFR' }, loading: false });
         r.seek(T0 + 40000);
         expect(r.metarFor('KLKR').metar.raw).toBe('RAW2');
-        expect(r.metarFor('KZZZ')).toEqual({ atMs: T0 + 40000, metar: null });
+        expect(r.metarFor('KZZZ')).toEqual({ atMs: T0 + 40000, metar: null, loading: false });
         const hook = window.app.airportPopup.setReplayWx.mock.calls[0][0];
         expect(hook('KLKR').metar.raw).toBe('RAW2');
         expect(window.app.airportPopup.replayMomentChanged).toHaveBeenCalled();

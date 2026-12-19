@@ -138,7 +138,7 @@ class FlightReplay {
         this._trafficGroup = null; this._trafficMarkers = null; this._wxGroup = null; this._wxKey = null;
         this._radarCanvas = null; this._radarTarget = null; this._layersDirty = false;
         this._viewWired = false; this._onMapView = null; this._onMapResize = null;
-        this._layerStatus = null; this._layerOn = null;
+        this._layerStatus = null; this._layerOn = null; this._layersLoading = false; this._trafficDrawKey = null;
         this._dragWired = false; this._onDrag = null;
         this._layer = this._bar = this._marker = this._flown = null;
         this._els = null; this._shownIcon = null; this._lastFlownKey = null; this._scrubDragging = false;
@@ -219,7 +219,7 @@ class FlightReplay {
         const token = ++this._loadToken;
         this._layerOn = { traffic: FlightReplay._loadSwitch('traffic'), weather: FlightReplay._loadSwitch('weather') };
         this._layerStatus = { traffic: 'none', weather: 'none' };
-        this._rec = null; this._layersDirty = false;
+        this._rec = null; this._layersDirty = false; this._layersLoading = false; this._trafficDrawKey = null;
         try {
             this._onMapView = () => this._mapViewChanged(false);
             this._onMapResize = () => this._mapViewChanged(true);
@@ -232,6 +232,7 @@ class FlightReplay {
             if (typeof FlightReplayLayers === 'undefined' || !FlightReplayLayers.companionNames(name)) return;
             const ac = this._loadAbort = new AbortController();
             this._layerStatus = { traffic: 'loading', weather: 'loading' };
+            this._layersLoading = true;
             Promise.resolve(FlightReplayLayers.load(name, { signal: ac.signal })).then(
                 (res) => this._onLayersLoaded(token, ac, res),
                 (err) => this._onLayersLoaded(token, ac, null, err));
@@ -239,6 +240,7 @@ class FlightReplay {
             this._log(`replay recorded load failed: ${err?.message || err}`);
             this._layerStatus = { traffic: 'none', weather: 'none' };
             this._loadAbort = null;
+            this._layersLoading = false;
         } finally {
             this._renderSwitches();
         }
@@ -248,6 +250,7 @@ class FlightReplay {
         // A replay that ended or restarted since: its data is not ours.
         if (token !== this._loadToken || ac !== this._loadAbort || !this._active || ac.signal.aborted) return;
         this._loadAbort = null;
+        this._layersLoading = false;
         try {
             if (err || !res || !res.status) throw err || new Error('no result');
             const ok = (s) => (s === 'ok' || s === 'part' ? s : 'none');
@@ -263,6 +266,8 @@ class FlightReplay {
         }
         this._renderSwitches();
         try { this._renderLayers(true); } catch (e) { this._log(`replay recorded layers failed: ${e?.message || e}`); }
+        // An airport panel opened during the load showed "loading": let it re-read the recorded METAR.
+        try { window.app?.airportPopup?.replayMomentChanged?.(); } catch (e) { this._log(`replay moment hook failed: ${e?.message || e}`); }
     }
 
     _renderSwitches() {
@@ -342,12 +347,19 @@ class FlightReplay {
         const band = { maxAboveAlt: cfg.maxAboveAlt ?? 5000, maxBelowAlt: cfg.maxBelowAlt ?? 5000 };
         const showCs = cfg.showCallsign !== false;
         const showAlt = !!this._cm._showTrafficAlt;
-        const styled = FlightReplayLayers.styleTraffic(targets, own, band);
         if (!this._trafficGroup) {
             this._trafficGroup = L.layerGroup();
             this._trafficMarkers = new Map();
             this._map().addLayer(this._trafficGroup);
+            this._trafficDrawKey = null;
         }
+        // Nothing that styles the targets changed since the last draw: no marker work this tick.
+        const k = this._trafficDrawKey;
+        const ownKey = own ? `${own.lat},${own.lon},${own.altFt}` : '';
+        if (k && k.targets === targets && k.own === ownKey && k.above === band.maxAboveAlt
+            && k.below === band.maxBelowAlt && k.showCs === showCs && k.showAlt === showAlt) return;
+        this._trafficDrawKey = { targets, own: ownKey, above: band.maxAboveAlt, below: band.maxBelowAlt, showCs, showAlt };
+        const styled = FlightReplayLayers.styleTraffic(targets, own, band);
         const seen = new Set();
         for (const s of styled) {
             const hdg = Number.isFinite(s.hdg) ? Math.round(s.hdg) : 0;
@@ -358,13 +370,13 @@ class FlightReplay {
             seen.add(s.icao);
             const have = this._trafficMarkers.get(s.icao);
             if (have) {
-                have.marker.setLatLng([s.lat, s.lon]);
+                if (have.lat !== s.lat || have.lon !== s.lon) { have.marker.setLatLng([s.lat, s.lon]); have.lat = s.lat; have.lon = s.lon; }
                 if (have.key !== key) { have.marker.setIcon(this._trafficIcon(s.icao, hdg, color, alt, cs)); have.key = key; }
             } else {
                 const marker = L.marker([s.lat, s.lon], { icon: this._trafficIcon(s.icao, hdg, color, alt, cs),
                     interactive: false, keyboard: false, zIndexOffset: 500 });
                 this._trafficGroup.addLayer(marker);
-                this._trafficMarkers.set(s.icao, { marker, key });
+                this._trafficMarkers.set(s.icao, { marker, key, lat: s.lat, lon: s.lon });
             }
         }
         for (const [icao, have] of this._trafficMarkers) {
@@ -393,7 +405,7 @@ class FlightReplay {
     _removeTraffic() {
         if (!this._trafficGroup) return;
         const g = this._trafficGroup;
-        this._trafficGroup = null; this._trafficMarkers = null;
+        this._trafficGroup = null; this._trafficMarkers = null; this._trafficDrawKey = null;
         this._map().removeLayer(g);
     }
 
@@ -434,6 +446,11 @@ class FlightReplay {
     _drawRadar() {
         const fisb = window.app?.fisbNexrad;
         if (!this._radarTarget || !this._radarBlocks || !fisb || typeof fisb._drawToTarget !== 'function') return;
+        // The map may have been resized while suspended (Engine view): size before every draw.
+        const sz = this._map().getSize();
+        const c = this._radarCanvas;
+        if (c && (c.getAttribute('width') !== String(Math.max(0, Math.round(sz.x)))
+            || c.getAttribute('height') !== String(Math.max(0, Math.round(sz.y))))) this._sizeRadarCanvas();
         fisb._drawToTarget(this._radarTarget, ['conus', 'regional'], this._radarBlocks);
     }
 
@@ -477,14 +494,15 @@ class FlightReplay {
 
     /**
      * For the airport panel (Task 5): the recorded METAR in effect at the replay moment.
-     * null unless a replay is on the map; { atMs, metar } with metar null when none was received yet.
+     * null unless a replay is on the map; else { atMs, metar, loading }: metar null when none was
+     * received yet (or none is loaded); loading true until this start's load() has resolved.
      */
     metarFor(icao) {
         if (!this._active || !this._cm || typeof this._cm.isDebriefing !== 'function' || !this._cm.isDebriefing()) return null;
         const w = this._rec && this._rec.weather;
         const metar = (w && typeof icao === 'string' && typeof FlightReplayLayers !== 'undefined')
             ? FlightReplayLayers.metarAt(w, icao, this._ms) : null;
-        return { atMs: this._ms, metar };
+        return { atMs: this._ms, metar, loading: !!this._layersLoading };
     }
 
     // ========== Bar ==========
