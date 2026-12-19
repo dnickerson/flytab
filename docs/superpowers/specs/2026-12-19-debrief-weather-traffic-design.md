@@ -57,7 +57,7 @@ Dana chose **1** (2026-12-19, "yes").
 - NEXRAD lines are `{"t","type":"nexrad","dataTime","blocks":[{lat,lon,h,w,intensity[],radarType,scale}]}`, with about 3.7 blocks per line. NEXRAD is 13 MB of the 28 MB. The rest is NOTAM (8 MB), METAR (6 MB) and PIREP.
 - The file is renamed to `<stem>_weather.ndjson` when the flight stops. A flight that was not stopped cleanly keeps its start-time name, and its weather is not found (the replay then says so; see below).
 
-**Clocks.** The CSV time is the Dynon EMS clock; traffic `ts` and weather `t0` are the tablet's clock. Measured on three real flights (12-17, 12-18 ×2, by matching traffic `t` to the raw CSV row): the tablet stamps are 3–4 s later than the CSV row (5th–95th percentile 2.3–4.4 s), which includes the wait for the snapshot after the row. At 150 kt that is under 0.2 nm. **No calibration this round** (my call); the parser logs the median offset it sees to `DiagLog` so a drifting Dynon clock shows up.
+**Clocks.** The CSV time is the Dynon EMS clock; traffic `ts` and weather `t0` are the tablet's clock. Measured on three real flights (12-17, 12-18 ×2, by matching traffic `t` to the raw CSV row): the tablet stamps are 3–4 s later than the CSV row (5th–95th percentile 2.3–4.4 s), which includes the wait for the snapshot after the row. At 150 kt that is under 0.2 nm. **No calibration this round** (my call); the loader logs the weather `t0` minus the first traffic snapshot time to `DiagLog` as a drift indicator (it is not a correction), so a drifting clock shows up.
 
 **Where the files are.** Both sit next to the CSV in `Documents/FlyTab/flights/` and are served read-only by the tablet's file server at `http://localhost:9090/flights/<name>`.
 

@@ -11,6 +11,139 @@ class FlightReplayLayers {
     static TRAFFIC_MAX_BYTES = 40 * 1048576;
     static STALL_MS = 15000;
 
+    static BASE = 'http://localhost:9090/flights/';
+
+    /** Companion file names for a CSV name, or null if the name is not a plain accepted CSV name. */
+    static companionNames(csvName) {
+        if (typeof csvName !== 'string' || !/^[A-Za-z0-9_-]+\.csv$/.test(csvName)) return null;
+        const stem = csvName.slice(0, -4);
+        return { traffic: stem + '_traffic.ndjson', weather: stem + '_weather.ndjson' };
+    }
+
+    static _log(msg) {
+        try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', msg); } catch (_) { /* logging must not fail a load */ }
+    }
+
+    /**
+     * Streams url line by line into onLine. Resolves { status: 'ok' | 'part' | 'none', bytes }; never throws.
+     * 'part' = stopped early (size cap, stall, abort): what was read is kept. A trailing fragment cut off by
+     * an early stop is not delivered. 'none' = no response (404, network error).
+     */
+    static async streamLines(url, { maxBytes, stallMs, signal, onLine }) {
+        let bytes = 0;
+        let reader = null;
+        const timers = new Set();
+        try {
+            if (signal && signal.aborted) return { status: 'part', bytes };
+            const res = await fetch(url, signal ? { signal } : undefined);
+            if (!res || !res.ok || !res.body) return { status: 'none', bytes };
+            const len = Number(res.headers && res.headers.get('content-length'));
+            if (Number.isFinite(len) && len > maxBytes) {
+                FlightReplayLayers._log(`${url}: Content-Length ${len} is over the ${maxBytes} byte cap, reading the first part only`);
+            }
+            reader = res.body.getReader();
+            const dec = new TextDecoder();
+            let buf = '';
+            let aborted = false;
+            let onAbort = null;
+            const abortP = signal ? new Promise((r) => { onAbort = () => { aborted = true; r('abort'); }; signal.addEventListener('abort', onAbort, { once: true }); }) : null;
+            let status = 'ok';
+            try {
+                for (;;) {
+                    let timer;
+                    const stallP = new Promise((r) => { timer = setTimeout(() => r('stall'), stallMs); timers.add(timer); });
+                    const racers = [reader.read(), stallP];
+                    if (abortP) racers.push(abortP);
+                    const got = await Promise.race(racers);
+                    clearTimeout(timer); timers.delete(timer);
+                    if (got === 'stall' || got === 'abort' || aborted || (signal && signal.aborted)) { status = 'part'; break; }
+                    if (got.done) break;
+                    bytes += got.value.length;
+                    buf += dec.decode(got.value, { stream: true });
+                    let nl;
+                    while ((nl = buf.indexOf('\n')) >= 0) {
+                        const line = buf.slice(0, nl);
+                        buf = buf.slice(nl + 1);
+                        if (line.trim()) onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+                        if (signal && signal.aborted) break;
+                    }
+                    if (signal && signal.aborted) { status = 'part'; break; }
+                    if (bytes > maxBytes) { status = 'part'; break; }
+                    await new Promise((r) => setTimeout(r, 0));
+                    if (signal && signal.aborted) { status = 'part'; break; }
+                }
+                if (status === 'ok') {
+                    buf += dec.decode();
+                    const last = buf.endsWith('\r') ? buf.slice(0, -1) : buf;
+                    if (last.trim()) onLine(last);
+                }
+            } finally {
+                if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+                if (status !== 'ok') { try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_) { /* ignore */ } }
+            }
+            return { status, bytes };
+        } catch (e) {
+            if (signal && signal.aborted) return { status: 'part', bytes };
+            FlightReplayLayers._log(`${url}: read failed: ${e && e.message}`);
+            return { status: bytes > 0 ? 'part' : 'none', bytes };
+        } finally {
+            for (const t of timers) clearTimeout(t);
+        }
+    }
+
+    /**
+     * Loads both companion files of a flight at once. Resolves { traffic, weather, status }; never rejects.
+     * onStatus(kind, status) fires per file when it ends.
+     */
+    static async load(csvName, { signal, onStatus } = {}) {
+        const w = FlightReplayLayers.newWeather();
+        const out = { traffic: [], weather: w, status: { traffic: 'none', weather: 'none' } };
+        const names = FlightReplayLayers.companionNames(csvName);
+        if (!names) return out;
+        const done = (kind, status, bytes, extra) => {
+            out.status[kind] = status;
+            FlightReplayLayers._log(`${kind}: ${status}, ${bytes} bytes${extra || ''}`);
+            try { if (onStatus) onStatus(kind, status); } catch (_) { /* a listener must not fail a load */ }
+        };
+        let tBad = 0;
+        const snaps = [];
+        const loadTraffic = async () => {
+            try {
+                const r = await FlightReplayLayers.streamLines(FlightReplayLayers.BASE + names.traffic, {
+                    maxBytes: FlightReplayLayers.TRAFFIC_MAX_BYTES, stallMs: FlightReplayLayers.STALL_MS, signal,
+                    onLine: (l) => { const s = FlightReplayLayers.parseTrafficLine(l); if (s) snaps.push(s); else tBad++; },
+                });
+                out.traffic = snaps.map((s, i) => [s, i]).sort((a, b) => a[0].ms - b[0].ms || a[1] - b[1]).map((p) => p[0]);
+                done('traffic', r.status === 'ok' && !snaps.length ? 'none' : r.status, r.bytes, `, ${tBad} bad lines`);
+            } catch (e) {
+                out.traffic = [];
+                done('traffic', 'none', 0, `, error: ${e && e.message}`);
+            }
+        };
+        let wBytes = 0;
+        const loadWeather = async () => {
+            try {
+                const r = await FlightReplayLayers.streamLines(FlightReplayLayers.BASE + names.weather, {
+                    maxBytes: FlightReplayLayers.WEATHER_MAX_BYTES, stallMs: FlightReplayLayers.STALL_MS, signal,
+                    onLine: (l) => FlightReplayLayers.addWeatherLine(w, l),
+                });
+                wBytes = r.bytes;
+                FlightReplayLayers.finishWeather(w);
+                const empty = !w.radar.length && !w.metars.size;
+                out.status.weather = r.status === 'ok' && empty ? 'none' : r.status;
+            } catch (e) {
+                out.status.weather = 'none';
+                FlightReplayLayers._log(`weather: error: ${e && e.message}`);
+            }
+        };
+        await Promise.all([loadTraffic(), loadWeather()]);
+        // Drift indicator only (not a correction): weather t0 against the first traffic snapshot time.
+        let drift = '';
+        if (w.t0 !== null && out.traffic.length) drift = `, t0-first-traffic ${w.t0 * 1000 - out.traffic[0].ms} ms`;
+        done('weather', out.status.weather, wBytes, `, ${w.bad} bad lines${drift}`);
+        return out;
+    }
+
     static _CATS = ['VFR', 'MVFR', 'IFR', 'LIFR'];
     static _DECODED = ['wind_dir', 'wind_speed', 'wind_gust', 'wind_variable', 'visibility_sm',
         'visibility_plus', 'ceiling_ft', 'temp_c', 'dewpoint_c', 'altimeter', 'cb_skies', 'observed_at'];
