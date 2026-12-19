@@ -13430,7 +13430,8 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 /* Title bar. List: "Flight data", Maintenance log, ✕. One flight (mockup flight.png): ‹ Flights, the
    route 24/700, then date, HH:MM–HH:MMZ and duration as spaced groups, − | + | Whole flight,
    Edit charts, ✕. Edit charts mode adds Raw | 30 s average and + Add chart; the button reads Done. */
-.fp-page .logbook-header { height: 64px; padding: 0 12px 0 20px; gap: 16px; background: var(--fp-bg); border-bottom: 1px solid var(--fp-rule); }
+/* Room for the Android status bar, the same as the app's own .status-bar; the 64 px row sits below it. */
+.fp-page .logbook-header { height: calc(64px + max(24px, env(safe-area-inset-top, 24px))); padding: 0 12px 0 20px; padding-top: max(24px, env(safe-area-inset-top, 24px)); gap: 16px; background: var(--fp-bg); border-bottom: 1px solid var(--fp-rule); }
 .fp-page .fp-flights { min-height: var(--fp-touch); margin-left: -12px; padding: 0 14px 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fp-ink-2); font-size: 16px; font-weight: 500; letter-spacing: 0; flex-shrink: 0; }
 .fp-page .fp-titlebar-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 18px; overflow: hidden; }
 .fp-page .fp-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; color: var(--fp-ink); }

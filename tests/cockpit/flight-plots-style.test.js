@@ -80,6 +80,14 @@ describe('Flight Data CSS', () => {
         expect(rule('.fp-page button, .fp-page input')['font-family']).toBe('inherit');
     });
 
+    it('the title bar leaves room for the Android status bar, as the app status bar does', () => {
+        const appTop = rules(CSS).find((r) => r.selector === '.status-bar' && r.decls['padding-top'])?.decls['padding-top'];
+        expect(appTop).toBe('max(24px, env(safe-area-inset-top, 24px))');
+        const h = rule('.fp-page .logbook-header');
+        expect(h['padding-top']).toBe(appTop);
+        // border-box: the 64 px row sits below the reserved space
+        expect(h.height).toBe(`calc(64px + ${appTop})`);
+    });
     it('title-bar buttons are min-height var(--fp-touch)', () => {
         for (const sel of ['.fp-page .fp-maint-btn', '.fp-page .fp-close', '.fp-page .fp-flights',
             '.fp-page .fp-add-chart, .fp-page .fp-edit-charts']) {
