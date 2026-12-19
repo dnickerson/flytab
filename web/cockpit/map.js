@@ -337,6 +337,7 @@ class CockpitMap {
     }
 
     destroy() {
+        this._removeDebriefListener();
         if (this._onNotamTfrs) {
             document.removeEventListener('notam:tfrs', this._onNotamTfrs);
             document.removeEventListener('notam:tfrs-apt', this._onNotamTfrs);
@@ -1101,6 +1102,13 @@ class CockpitMap {
     // ========== Own-ship ==========
 
     _updateOwnship(sit) {
+        // Debrief fail-safe (before the fix check): the aircraft is moving, so
+        // the replay must give the map back. Home/backup Stratux speed is ignored.
+        if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT
+            && !window.app?.flightRecorder?.isOnHomeStratux?.()) {
+            this._lastFastGsAt = Date.now();
+            if (this._debriefHold) this._abortDebrief();
+        }
         // No marker without at least a 3D GPS solution (GpsFix, the same rule as
         // the Stratux status page's "GPS solution"). With no fix Stratux keeps
         // reporting its last position, and a receiver can report 0,0 -- either
@@ -1143,8 +1151,10 @@ class CockpitMap {
         // Continue panning on subsequent updates only if auto-pan is enabled.
         // Not while off screen: an animated pan ~10x a second redraws vector
         // layers for nobody (_onScreenChange re-centres on return).
-        if (isFirstFix && CockpitMap.offScreen()) this._firstPanPending = true;
-        if (isFirstFix && !CockpitMap.offScreen()) {
+        if (isFirstFix && (CockpitMap.offScreen() || this._debriefHold)) this._firstPanPending = true;
+        if (this._debriefHold) {
+            // Debrief: the replay owns the view; no pan (a pending first-fix pan runs after it).
+        } else if (isFirstFix && !CockpitMap.offScreen()) {
             this.map.panTo(pos, { animate: false });
         } else if (this._autoPan && !this._followHold && !CockpitMap.offScreen()) {
             this._followOwnship(pos);
@@ -1423,8 +1433,74 @@ class CockpitMap {
         }, { capture: true, passive: true });
     }
 
+    // ========== Debrief hold (flight debrief replay) ==========
+
+    /** 'flight' when a debrief must not start: recording, or own-ship moving in the last 5 s. */
+    debriefBlocked() {
+        if (window.app?.flightRecorder?.recording) return 'flight';
+        if (Date.now() - (this._lastFastGsAt || 0) < CockpitMap.DEBRIEF_GS_FRESH_MS) return 'flight';
+        return null;
+    }
+
+    isDebriefing() { return !!this._debriefHold; }
+
+    /** Take the view for a replay. onAbort() fires once if the map gives it back by itself. */
+    beginDebrief(onAbort) {
+        if (this._debriefHold) return true;
+        if (this.debriefBlocked()) return false;
+        let center = null, zoom = null;
+        try { center = this.map.getCenter(); zoom = this.map.getZoom(); } catch (_) {}
+        this._debriefSaved = { center, zoom, autoPan: this._autoPan, followHold: this._followHold };
+        this._debriefHold = true;
+        this._debriefOnAbort = typeof onAbort === 'function' ? onAbort : null;
+        if (this._autoPanBtn) this._autoPanBtn.style.display = 'none';
+        this._installDebriefListener();
+        return true;
+    }
+
+    /** Give the view back. Idempotent; every step runs even if one throws. Never writes Settings.autoPan. */
+    endDebrief() {
+        if (!this._debriefHold) return;
+        const saved = this._debriefSaved || {};
+        this._debriefHold = false;
+        this._debriefSaved = null;
+        this._debriefOnAbort = null;
+        try { this._removeDebriefListener(); } catch (_) {}
+        try { this._autoPan = saved.autoPan; this._followHold = saved.followHold; } catch (_) {}
+        try { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; } catch (_) {}
+        try { this._refreshAutoPanBtn(); } catch (_) {}
+        try {
+            if (saved.center && Number.isFinite(saved.zoom)) this.map.setView(saved.center, saved.zoom, { animate: false });
+        } catch (_) {}
+        try {
+            const pos = this._ownshipVisible ? this.ownshipMarker?.getLatLng?.() : null;
+            if (this._autoPan && !this._followHold && pos) this.map.panTo(pos, { animate: false });
+        } catch (_) {}
+    }
+
+    /** Fail-safe exit: end the debrief, then tell the owner (once). */
+    _abortDebrief() {
+        if (!this._debriefHold) return;
+        const cb = this._debriefOnAbort;
+        this.endDebrief();
+        try { if (cb) cb(); } catch (_) {}
+    }
+
+    _installDebriefListener() {
+        if (this._debriefStartedHandler) return;
+        this._debriefStartedHandler = () => this._abortDebrief();
+        window.addEventListener('flightsync:started', this._debriefStartedHandler);
+    }
+
+    _removeDebriefListener() {
+        if (!this._debriefStartedHandler) return;
+        window.removeEventListener('flightsync:started', this._debriefStartedHandler);
+        this._debriefStartedHandler = null;
+    }
+
     /** Stop following own-ship until released. Auto-pan off: nothing to hold (the button would need two taps). */
     _holdFollow() {
+        if (this._debriefHold) return;
         if (!this._autoPan) return;
         this._followHold = true;
         this._refreshAutoPanBtn();
@@ -1479,6 +1555,7 @@ class CockpitMap {
     _onScreenChange(e) {
         if (!e?.onScreen) return;
         this._updateTraffic();
+        if (this._debriefHold) return;   // the replay owns the view; _firstPanPending stays for after it
         const pos = this.ownshipMarker?.getLatLng?.();
         // Not while held (a planner is showing a fix): the map jumped back to own-ship.
         if (((this._autoPan && !this._followHold) || this._firstPanPending) && pos) this.map.panTo(pos, { animate: false });
@@ -2340,6 +2417,9 @@ CockpitMap.TRAFFIC_RENDER_MS = 500;
 // Auto-pan: re-centre at most this often, once own-ship is this far off centre (B2).
 CockpitMap.FOLLOW_MIN_MS = 500;
 CockpitMap.FOLLOW_MIN_DRIFT_PX = 2;
+// Debrief fail-safe: own-ship at or above this ground speed (kt) ends a replay; it can't start within FRESH_MS of it.
+CockpitMap.DEBRIEF_GS_KT = 10;
+CockpitMap.DEBRIEF_GS_FRESH_MS = 5000;
 CockpitMap.PILOT_DRAG_PX = 20;       // a drag this far holds follow; less is a tap (CLAUDE.md: >20 px = drag)
 // Debounced map-layer refreshes run at most this long after the first request (B2).
 CockpitMap.LAYER_MAX_WAIT_MS = 2000;

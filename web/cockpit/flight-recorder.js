@@ -1080,14 +1080,19 @@ class FlightRecorder {
      * recording, and on a forgotten home address in flight nothing arrives from
      * it, so the engine (or nothing) decides as usual.
      */
-    _onHomeStratux() {
-        if (typeof Settings === 'undefined' || !Settings.homeStratuxNoRecord) { this._homeLogged = false; return false; }
+    /** The home-Stratux condition, without _onHomeStratux()'s _homeLogged side effect (read-only; the map's debrief fail-safe uses it). */
+    isOnHomeStratux() {
+        if (typeof Settings === 'undefined' || !Settings.homeStratuxNoRecord) return false;
         const home = String(Settings.homeStratuxIp ?? '').trim();
         const sit = this._stratux?.situation;
         const fresh = typeof sit?.timestamp === 'number' && (Date.now() - sit.timestamp) < FlightRecorder.FRESH_DATA_MS;
         // Only with "Use the home Stratux" on: a Home Stratux IP equal to the
         // Stratux IP (192.168.10.1) blocked every GPS-started flight (review 10-29).
-        const on = !!home && this._stratux?.homeMode === 'home' && String(this._stratux?.ip ?? '').trim() === home && fresh;
+        return !!home && this._stratux?.homeMode === 'home' && String(this._stratux?.ip ?? '').trim() === home && fresh;
+    }
+
+    _onHomeStratux() {
+        const on = this.isOnHomeStratux();
         if (!on) this._homeLogged = false;
         return on;
     }
