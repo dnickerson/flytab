@@ -9,12 +9,14 @@ Dana replays flights afterwards for self-improvement. A replay should show what 
 ## Goals
 
 - During a replay, draw the **recorded** traffic and the **recorded** FIS-B NEXRAD radar for the replay's moment. They move with play, seek and the speed setting.
+- Tapping an airport during a replay shows the METAR that was in effect at the replay moment, as received during the flight ("I would like to click on an airport and see the metar at the time", Dana 2026-12-19).
+- Draw the recorded METAR station dots, coloured by the flight category in effect at the replay moment, in place of today's (Dana chose this, 2026-12-19: "A: I like that idea").
 - Add two switches to the replay bar, **TRAFFIC** and **WEATHER**, to show or hide each recorded layer.
 - While a replay is on the map, hide the **live** traffic and the **live** radar, so today's data never mixes with the flight's. Every way out of the replay brings them back.
 
 ## Non-goals (this round)
 
-- Recorded METARs, PIREPs, AIRMET/SIGMET/CWA, winds and NOTAMs. They are in the weather file and come in a later round, after this one is seen on the tablet.
+- Recorded PIREPs, AIRMET/SIGMET/CWA, winds and NOTAMs. Recorded TAFs do not exist (the weather recorder writes none). They are in the weather file and come in a later round, after this one is seen on the tablet.
 - Tapping a replayed target to get a popup.
 - A radar loop inside the replay. The radar simply follows the replay clock.
 - Any change to the recorders or to the files they write.
@@ -154,7 +156,26 @@ Files touched for the hide: `map.js` (class add/remove, two `className`s, the tr
 
 **Taps.** `_onTrafficTap` returns no hit while `this._debriefHold` is set, so a tap cannot open a popup for a hidden live target. An open traffic popup is closed when the debrief begins.
 
-**Not hidden in this round:** METAR dots, PIREPs, advisories, TFRs and airspace. They stay live. The manual says so: "Station dots, PIREPs and advisories on the map during a replay are today's, not the flight's."
+**Not hidden in this round:** PIREPs, advisories, TFRs and airspace. They stay live. The manual says so: "PIREPs and advisories on the map during a replay are today's, not the flight's." (Today's METAR dots are hidden; see 5a.)
+
+### 5a. Recorded METARs (airport panel and station dots)
+
+**Parsing.** Weather lines with `"type":"metar"` are parsed too (6 MB of the 12-18 file: 14,162 lines, 1,880 distinct reports from 827 stations). Each is kept as `{ ms, icao, raw, observedAt, cat, decoded }`, where `decoded` holds the recorded fields (`wind_dir`, `wind_speed`, `wind_gust`, `wind_variable`, `visibility_sm`, `visibility_plus`, `ceiling_ft`, `temp_c`, `dewpoint_c`, `altimeter`, `cb_skies`, `observed_at`, `flight_category` from `cat`) in the shape the live FIS-B client hands the airport panel. Repeats of the same `icao` + `observed_at` are dropped, keeping the first receipt. `icao` must match `/^[A-Z0-9]{3,4}$/`; `cat` must be one of VFR / MVFR / IFR / LIFR or it becomes null; `raw` is capped at 1,000 characters. Stored per station, sorted by `ms`.
+
+**In effect at ms:** the station's latest report with `ms <= replay ms` (received, not observed, time: what the pilot could have seen). None: no report.
+
+**Airport panel.**
+- `AirportPopup` gets one hook: `setReplayWx(fn)`, where `fn(icao)` returns `null` when no replay is on the map (then the panel is exactly as today), or `{ atMs, metar }` (`metar` null when none was received yet) during a replay. `FlightReplay` sets it on start and clears it in its teardown; the hook also returns null whenever `cockpitMap.isDebriefing()` is false, so a missed clear cannot leave recorded weather showing.
+- During a replay the WX section shows a heading **RECORDED · METAR in effect at HH:MMZ** and the recorded METAR through the panel's existing METAR rendering, with its age at that moment; or "No METAR from KXYZ received by HH:MMZ on this flight." No TAF is shown, and the live sources (cache, internet, FIS-B, the TAF fetch and the network and FIS-B listeners) are not consulted or started for that panel.
+- While the panel is open and the replay moves past a newer report for that station, the WX section re-renders.
+- When the replay ends (any exit, including the fail-safe abort), a panel that is showing recorded weather is closed.
+- The three tap handlers in `app.js` are not changed. The airport-tap regression rule still applies, because the panel changes: a normal airport tap must be confirmed on the tablet both with and without a replay on.
+- Recorded `raw` text reaches the panel only through its escaping path (`AirportPopup._esc` or `textContent`); the builder verifies that the existing METAR rendering escapes `raw` and every decoded string field, and adds a test with markup in `raw`.
+
+**Station dots.**
+- During a replay, today's METAR dots are hidden (`VectorMapLayers._wxDotsLayer` gets a class on its markers, or its pane; CSS under `.debrief-live-hidden`, as in section 5).
+- The replay draws its own dots (class `fr-wx-dot`) for every station whose in-effect report exists at the moment, coloured by `cat` with the same colours as the live dots, drawn by the replay in a `L.layerGroup` with `interactive: false`; airport taps go to the map as usual. Redrawn only when a station's in-effect report changes.
+- Under the WEATHER switch, with the radar.
 
 ### 6. Lifecycle
 
@@ -191,7 +212,9 @@ Files touched for the hide: `map.js` (class add/remove, two `className`s, the tr
 
 ## Calls I made (Dana to check)
 
-- Live METAR dots, PIREPs and advisories stay visible this round, with a manual note, rather than also being hidden.
+- PIREPs and advisories stay live this round, with a manual note.
+- The METAR in effect is chosen by received time, not observed time, and repeats are dropped.
+- An airport panel showing recorded weather closes when the replay ends.
 - Traffic older than 15 s is not shown.
 - The switches are remembered between replays and are on by default.
 - Size caps are 120 MB for weather and 40 MB for traffic, with a 15 s stall timeout. Past either the replay shows what it has, marked `PART`.
