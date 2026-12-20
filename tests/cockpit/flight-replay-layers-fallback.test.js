@@ -42,6 +42,13 @@ describe('fallback window constants', () => {
 });
 
 describe('timeNamedMs', () => {
+    it('an impossible date (April 31) is null', () => {
+        expect(L.timeNamedMs('20260431_1430Z_weather.ndjson', 'weather')).toBeNull();
+    });
+    it('a Dec 31 23:59Z file matches a Jan 1 00:01:30 start across the year boundary', () => {
+        expect(L.pickCompanion(['20261231_2359Z_weather.ndjson'], '20270101_KAAA-KBBB.csv', 'weather',
+            Date.UTC(2027, 0, 1, 0, 1, 30)).matched).toBe('time');
+    });
     it('parses YYYYMMDD_HHMMZ_<kind>.ndjson as UTC', () => {
         expect(L.timeNamedMs('20260105_1430Z_weather.ndjson', 'weather')).toBe(T(2026, 1, 5, 14, 30));
         expect(L.timeNamedMs('20260105_1430Z_traffic.ndjson', 'traffic')).toBe(T(2026, 1, 5, 14, 30));
@@ -202,7 +209,15 @@ describe('load with startMs', () => {
         expect(pick[0]).toContain('weather');
         expect(log).toHaveBeenCalledTimes(3);   // the time match plus the two per-file lines
     });
-    it('a failed listing (404) keeps the exact names and logs nothing new', async () => {
+    it('a failed listing (404) logs one "file list unavailable" line', async () => {
+        const log = vi.fn();
+        globalThis.DiagLog = { log };
+        useFetch(serve(jsonResp([], { ok: false, status: 404 })));
+        await L.load(csv, { startMs: start });
+        const msgs = log.mock.calls.map((c) => c[1]);
+        expect(msgs.filter((m) => m.includes('file list unavailable, using route names'))).toHaveLength(1);
+    });
+    it('a failed listing (404) keeps the exact names and logs only that one new line', async () => {
         const log = vi.fn();
         globalThis.DiagLog = { log };
         useFetch(serve(jsonResp([], { ok: false, status: 404 })));
@@ -211,7 +226,7 @@ describe('load with startMs', () => {
         expect(urls().slice(1).sort()).toEqual([L.BASE + '20260105_KAAA-KBBB_traffic.ndjson',
             L.BASE + '20260105_KAAA-KBBB_weather.ndjson']);
         expect(r.status).toEqual({ traffic: 'ok', weather: 'ok' });
-        expect(log).toHaveBeenCalledTimes(2);
+        expect(log).toHaveBeenCalledTimes(3);   // the list-unavailable line plus the two per-file lines
     });
     it('exact names listed: no extra log line', async () => {
         const log = vi.fn();

@@ -233,7 +233,7 @@ class FlightReplay {
             const ac = this._loadAbort = new AbortController();
             this._layerStatus = { traffic: 'loading', weather: 'loading' };
             this._layersLoading = true;
-            Promise.resolve(FlightReplayLayers.load(name, { signal: ac.signal })).then(
+            Promise.resolve(FlightReplayLayers.load(name, { signal: ac.signal, startMs: this._data.times[0] })).then(
                 (res) => this._onLayersLoaded(token, ac, res),
                 (err) => this._onLayersLoaded(token, ac, null, err));
         } catch (err) {

@@ -133,7 +133,13 @@ function setup() {
         if (url.endsWith('_weather.ndjson')) return resp(WEATHER);
         return resp('', { ok: false, status: 404 });
     };
-    globalThis.fetch = vi.fn(async (url, o) => { fetchCalls.push({ url, signal: o && o.signal }); return fetchImpl(url); });
+    // The file listing (GET /flights/logs, used for the start-time name fallback) is answered 404 here and is not
+    // counted in fetchCalls; the fallback has its own tests in flight-replay-layers-fallback.test.js.
+    globalThis.fetch = vi.fn(async (url, o) => {
+        if (url.endsWith('/flights/logs')) return resp('', { ok: false, status: 404 });
+        fetchCalls.push({ url, signal: o && o.signal });
+        return fetchImpl(url);
+    });
     HTMLCanvasElement.prototype.getContext = function () { return { fake: true }; };
 }
 
@@ -182,6 +188,20 @@ describe('start and loading', () => {
             'http://localhost:9090/flights/20260101_KAAA-KBBB_weather.ndjson',
         ]);
         r.stop();
+    });
+
+    it("passes the flight's first time to load", () => {
+        const orig = FlightReplayLayers.load;
+        let seen = null;
+        FlightReplayLayers.load = (n, o) => { seen = o; return new Promise(() => {}); };
+        try {
+            const data = makeData(100);
+            const r = new FlightReplay(cm);
+            expect(r.start({ data, momentMs: T0 + 5000, onEngine() {}, onAbort() {}, name: NAME })).toBe(true);
+            expect(seen.startMs).toBe(data.times[0]);
+            expect(seen.startMs).toBe(T0);
+            r.stop();
+        } finally { FlightReplayLayers.load = orig; }
     });
 
     it('no name (or an unaccepted one): both switches NONE, nothing fetched, start still true', () => {

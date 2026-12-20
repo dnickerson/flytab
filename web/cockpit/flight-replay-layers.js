@@ -89,6 +89,7 @@ class FlightReplayLayers {
                 const list = await res.json();
                 if (!Array.isArray(list)) return null;
                 return list.map((f) => (f && typeof f === 'object' ? f.name : undefined))
+                    // Matches flight-upload.js; fetch URLs are limited by companionNames / timeNamedMs, not by this filter.
                     .filter((n) => typeof n === 'string' && !n.includes('..')
                         && /^[A-Za-z0-9_.-]+_(weather|traffic)\.ndjson$/.test(n));
             })();
@@ -210,6 +211,7 @@ class FlightReplayLayers {
                 done('weather', 'none', 0, ', aborted before reading');
                 return out;
             }
+            if (!logs) FlightReplayLayers._log('file list unavailable, using route names');
             if (logs) {
                 for (const kind of ['traffic', 'weather']) {
                     const p = FlightReplayLayers.pickCompanion(logs, csvName, kind, startMs);
