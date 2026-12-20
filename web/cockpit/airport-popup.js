@@ -515,8 +515,7 @@ class AirportPopup {
             const action = chip.dataset.action;
             wireTap(chip, () => {
                 if (action === 'direct-to' && this._onDirectTo) {
-                    this._onDirectTo(airport);
-                    this.close();
+                    if (this._directTo(airport)) this.close();
                 } else if (action === 'plates' && this._approachCharts) {
                     this._approachCharts.showForAirport(airport.icao);
                     this.close();
@@ -1249,7 +1248,24 @@ class AirportPopup {
      * airport (the nearest marker wins), so the TFR popup never did; here the
      * airport panel says it.
      */
+    /** True while a flight replay holds the map (CockpitMap.isDebriefing). */
+    static _replayOn() {
+        try { return !!window.app?.cockpitMap?.isDebriefing?.(); } catch (_) { return false; }
+    }
+
+    /**
+     * Direct-To from a panel or popup. Not during a flight replay: it would change the live plan from
+     * inside the debrief (the buttons are hidden then by CSS, body.debrief-replay). True if it went.
+     */
+    _directTo(target) {
+        if (AirportPopup._replayOn() || !this._onDirectTo) return false;
+        this._onDirectTo(target);
+        return true;
+    }
+
     _tfrBlockHtml(apt) {
+        // A flight replay shows no TFR of today's (the map and the airspace popup hide them too).
+        if (AirportPopup._replayOn()) return '';
         const client = window.app?.faaTfr;
         if (!client || !Number.isFinite(apt?.lat) || !Number.isFinite(apt?.lon)) return '';
         let near = [];
@@ -1645,8 +1661,7 @@ class AirportPopup {
                 const action = btn.dataset.action;
                 wireTap(btn, () => {
                     if (action === 'direct-to' && this._onDirectTo) {
-                        this._onDirectTo({ icao: nav.id, name: nav.name, lat: nav.lat, lon: nav.lon });
-                        this.close();
+                        if (this._directTo({ icao: nav.id, name: nav.name, lat: nav.lat, lon: nav.lon })) this.close();
                     }
                     if (action === 'close') {
                         this.close();
@@ -2510,8 +2525,7 @@ class AirportPopup {
                     this.close();
                 }
                 if (action === 'direct-to' && this._onDirectTo) {
-                    this._onDirectTo(airport);
-                    this.close();
+                    if (this._directTo(airport)) this.close();
                 }
                 if (action === 'craft' && this._ifrClearance) {
                     this._ifrClearance.show(null, airport, window.app?.stratuxClient?.situation);

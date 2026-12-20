@@ -84,6 +84,46 @@ afterEach(() => {
     for (const k of ['NasrDB', 'CockpitConfig', 'Settings', 'WindCompass']) delete globalThis[k];
 });
 
+describe('nothing from today and no live route action in a replay panel (review findings)', () => {
+    const TFR_NEAR = [{ distanceNm: 0, status: 'active', tfr: { id: '6/1234', legal: '99.7', text: 'TODAY TFR' },
+        area: { polygon: [[34.7, -80.9]], start: null, end: null, lowerFt: 0, lowerRef: 'SFC', upperFt: 3000, upperRef: 'MSL' } }];
+    afterEach(() => { delete window.app; document.body.className = ''; });
+
+    it("today's TFRs near the airport are listed live, not during a replay", async () => {
+        window.app = { faaTfr: { near: () => TFR_NEAR }, cockpitMap: { isDebriefing: () => false } };
+        const live = newPopup();
+        expect(live._tfrBlockHtml(KLKR)).toContain('6/1234');
+        window.app.cockpitMap.isDebriefing = () => true;
+        expect(live._tfrBlockHtml(KLKR)).toBe('');
+        const p = newPopup();
+        p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }));
+        await p.show(KLKR);
+        await settle();
+        expect(document.querySelector('.airport-panel').textContent).not.toContain('6/1234');
+    });
+
+    it('Direct-To does nothing during a replay (and the CSS hides its buttons); it works live', async () => {
+        const onDirectTo = vi.fn();
+        window.app = { cockpitMap: { isDebriefing: () => true } };
+        const p = newPopup();
+        p._onDirectTo = onDirectTo;
+        p.setReplayWx(() => ({ atMs: AT, metar: REC_1935, loading: false }));
+        await p.show(KLKR);
+        await settle();
+        const chip = document.querySelector('.apt-chip[data-action="direct-to"]');
+        chip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(onDirectTo).not.toHaveBeenCalled();
+        window.app.cockpitMap.isDebriefing = () => false;
+        expect(p._directTo(KLKR)).toBe(true);
+        expect(onDirectTo).toHaveBeenCalledWith(KLKR);
+        const css = read('web/style.css');
+        for (const sel of ['.apt-chip', '.popup-btn']) {
+            const esc = sel.replace('.', '\\.');
+            expect(css, sel).toMatch(new RegExp(`body\\.debrief-replay\\s+${esc}\\[data-action="direct-to"\\][^{]*\\{[^}]*display:\\s*none\\s*!important`));
+        }
+    });
+});
+
 describe('recorded METAR during a replay', () => {
     it('shows the METAR in effect at the replay moment, RECORDED, escaped, no TAF, nothing live', async () => {
         const p = newPopup();

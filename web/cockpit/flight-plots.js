@@ -358,7 +358,7 @@ class FlightPlots {
             const started = this._replay.start({
                 data: this._data, momentMs: this._readoutT, name: this._name,
                 onEngine: (ms) => this._showEngine(ms),
-                onAbort: () => this.hide(),
+                onAbort: () => this._abortToMap(),
             });
             if (started) return;
         } catch (e) {
@@ -382,6 +382,18 @@ class FlightPlots {
             this._setRange({ min: t - w / 2, max: t + w / 2 });
         }
         this._refreshViewSwitch();
+    }
+
+    /**
+     * The map ended the replay by itself (aircraft moving, recording started): back to a clean map for
+     * flight. hide() brings the pages the replay set aside back (the logbook behind PLOT ENGINE DATA);
+     * the MAP tab then closes them, as a tap on MAP does.
+     */
+    _abortToMap() {
+        this.hide();
+        try { window.app?.tabBar?.selectTab?.('map'); } catch (e) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', 'abort to map failed: ' + (e && e.message ? e.message : e)); } catch (_) {}
+        }
     }
 
     /** Idempotent: stop the replay (removes layer and bar, ends the map hold) and bring the hidden pages back. */

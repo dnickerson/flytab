@@ -236,6 +236,37 @@ describe('leaving while the replay plays', () => {
     });
 });
 
+describe('the map ending the replay by itself returns to a clean map (review finding)', () => {
+    it('opened from the logbook: the logbook does not come back over the map; MAP is selected', async () => {
+        const lb = document.createElement('div');
+        lb.className = 'logbook-page visible lb-test';
+        document.body.appendChild(lb);
+        const logbook = { hide: vi.fn(() => { lb.classList.remove('visible'); document.querySelector('.leaflet-control-container').style.display = ''; }) };
+        const tb = Object.create(TabBar.prototype);
+        tb._tabBar = document.createElement('div');
+        tb._comps = { flightPlots: fp, logbook };
+        tb._closeMoreDrawer = vi.fn();
+        window.app.tabBar = tb;
+        await openFlight();
+        click(mapBtn());
+        expect(lb.classList.contains('debrief-away')).toBe(true);
+        aborter();
+        expect(logbook.hide).toHaveBeenCalled();
+        expect(document.querySelector('.logbook-page.visible')).toBeNull();
+        expect(document.querySelector('.debrief-away')).toBeNull();
+        expect(page().classList.contains('visible')).toBe(false);
+        expect(controlsHidden()).toBe(false);
+    });
+    it('no tab bar (or it throws): the page still closes', async () => {
+        window.app.tabBar = { selectTab: () => { throw new Error('boom'); } };
+        await openFlight();
+        click(mapBtn());
+        aborter();
+        expect(page().classList.contains('visible')).toBe(false);
+        expect(document.querySelector('.debrief-away')).toBeNull();
+    });
+});
+
 describe('round trips and abort on the Engine view', () => {
     it('Map -> Engine -> Map five times on 11,000 rows: one parse, one debrief, one layer group', async () => {
         const parse = vi.spyOn(FlightPlotsData, 'parseCsv');
