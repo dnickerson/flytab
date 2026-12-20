@@ -13819,6 +13819,12 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .debrief-live-hidden .conv-intel-status,
 .debrief-live-hidden .live-adv,
 .debrief-live-hidden .radar-loop-controls { display: none !important; }
+/* Today's advisories off the map (cockpit/fisb-weather.js; the WX badge in index.html), hidden during a replay
+   (map.js beginDebrief/endDebrief toggle the body class). */
+body.debrief-replay .fisb-alert-container,
+body.debrief-replay .wx-adv-toast,
+body.debrief-replay .wx-adv-panel,
+body.debrief-replay #statusAdvisory { display: none !important; }
 /* While the replay bar shows, an open airport panel (600, child of .map-area) is drawn above it
    (.fr-bar 1000, a child of .leaflet-container). Neither #primaryView nor .leaflet-container starts a
    stacking context, so both z-indexes compare in the same one. Only while the bar shows: with the

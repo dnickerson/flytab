@@ -35,7 +35,7 @@ beforeEach(() => {
         layerGroup,
     };
 });
-afterEach(() => { delete globalThis.L; delete window.app; delete window.SuaNotams; document.body.innerHTML = ''; });
+afterEach(() => { delete globalThis.L; delete window.app; delete window.SuaNotams; document.body.innerHTML = ''; document.body.className = ''; });
 
 const classesOf = (s) => String(s.kind === 'marker' ? s.options.icon?.className : s.options.className).split(/\s+/);
 const SQUARE = [[35, -80], [35, -79], [34, -79], [34, -80]];
@@ -249,6 +249,43 @@ describe('SUA: no NOTAM activation during a replay', () => {
     it('an area active continuously by its published times still says so during a replay', () => {
         expect(VectorMapLayers._suaReplayStatus({ active_times: 'CONTINUOUS' })).toEqual({ active: true, line: '⚠ Active continuously (published times)' });
         expect(VectorMapLayers._suaReplayStatus({ active_times: '' }).active).toBe(false);
+    });
+});
+
+describe('off-map advisory display during a replay (body class debrief-replay)', () => {
+    const mk = () => {
+        const c = Object.create(CockpitMap.prototype);
+        const container = document.createElement('div');
+        c.map = { getCenter: () => ({ lat: 35, lng: -80 }), getZoom: () => 9, getContainer: () => container, closePopup: vi.fn(), setView: vi.fn() };
+        c._installDebriefListener = vi.fn(); c._removeDebriefListener = vi.fn(); c._refreshAutoPanBtn = vi.fn();
+        window.app = { flightRecorder: { recording: false } };
+        return c;
+    };
+    it('beginDebrief sets it, endDebrief and the fail-safe abort clear it', () => {
+        const c = mk();
+        expect(document.body.classList.contains('debrief-replay')).toBe(false);
+        c.beginDebrief(() => {});
+        expect(document.body.classList.contains('debrief-replay')).toBe(true);
+        c.endDebrief();
+        expect(document.body.classList.contains('debrief-replay')).toBe(false);
+        c.beginDebrief(() => {});
+        c._abortDebrief();
+        expect(document.body.classList.contains('debrief-replay')).toBe(false);
+    });
+    it('the CSS hides the FIS-B alert banners, the advisory toast, the advisory list and the WX badge', () => {
+        const css = read('web/style.css');
+        for (const sel of ['.fisb-alert-container', '.wx-adv-toast', '.wx-adv-panel', '#statusAdvisory']) {
+            const esc = sel.replace(/[.#]/g, (m) => '\\' + m);
+            expect(css, sel).toMatch(new RegExp(`body\\.debrief-replay\\s+${esc}(?![\\w-])[^{]*\\{[^}]*display:\\s*none\\s*!important`));
+        }
+    });
+    it('the selectors match the elements FisbWeatherDisplay and index.html create', () => {
+        const html = read('web/index.html');
+        expect(html).toMatch(/id="statusAdvisory"/);
+        const src = read('web/cockpit/fisb-weather.js');
+        expect(src).toContain("className = 'fisb-alert-container'");
+        expect(src).toContain("className = 'wx-adv-toast'");
+        expect(src).toContain("className = 'wx-adv-panel'");
     });
 });
 

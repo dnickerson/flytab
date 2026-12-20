@@ -1478,6 +1478,8 @@ class CockpitMap {
             // Hide today's traffic, radar, lightning and METAR dots (CSS only; endDebrief removes the class).
             const el = typeof this.map.getContainer === 'function' ? this.map.getContainer() : null;
             if (el) el.classList.add('debrief-live-hidden');
+            // Off the map (FIS-B alert banners, the advisory toast and list, the WX badge): a page-level class.
+            document.body.classList.add('debrief-replay');
             if (this._trafficPopup) { this.map.closePopup(this._trafficPopup); this._trafficPopup = null; }
             // Any open map popup (TFR, advisory, NOTAM, airspace) shows today's data.
             this.map.closePopup();
@@ -1513,6 +1515,7 @@ class CockpitMap {
             }
         };
         step('live layers', () => { this.map.getContainer().classList.remove('debrief-live-hidden'); });
+        step('off-map advisories', () => { document.body.classList.remove('debrief-replay'); });
         step('popup', () => { this.map.closePopup(); });   // a popup opened in the replay lacks today's TFRs / NOTAM status
         step('sua restyle', () => { this._vectorLayers?._scheduleUpdate?.(); });   // today's NOTAM activation back
         step('listener', () => this._removeDebriefListener());
