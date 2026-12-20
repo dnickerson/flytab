@@ -636,7 +636,8 @@ class CockpitMap {
                 : (entry.status === 'upcoming' || entry.status === 'ended')
                     ? { color: stroke, weight: 2.5, opacity: 0.9, fillColor: stroke, fillOpacity: 0.06, dashArray: '8,6' }
                     : { color: stroke, weight: 2.5, opacity: 1, fillColor: stroke, fillOpacity: 0.12 };
-            const poly = L.polygon(entry.area.polygon, { ...style, interactive: true, bubblingMouseEvents: false });
+            // live-adv: today's TFRs are hidden by CSS during a flight replay.
+            const poly = L.polygon(entry.area.polygon, { ...style, interactive: true, bubblingMouseEvents: false, className: 'live-adv' });
             // The airspace popup's tap path (VectorMapLayers): it lists this TFR with
             // whatever other airspace is at the spot.
             poly.on('click', (ev) => this._vectorLayers?._onAirspaceClick?.(ev));
@@ -657,7 +658,8 @@ class CockpitMap {
 
     /** TFR areas drawn at this point, for the airspace popup: [{ kind: 'tfr', rec }]. */
     tfrAreasAt(lat, lon) {
-        if (!this._showTfrs || typeof GeoUtils === 'undefined') return [];
+        // A flight replay hides today's TFRs: the popup does not list them either.
+        if (!this._showTfrs || typeof GeoUtils === 'undefined' || this.isDebriefing()) return [];
         return this._faaTfrEntries
             .filter(({ entry }) => GeoUtils.pointInPolygon(lat, lon, entry.area.polygon))
             .map(({ entry }) => ({ kind: 'tfr', rec: { ...entry.area, tfr: entry.tfr, status: entry.status, fetchedAt: entry.fetchedAt } }));
@@ -712,6 +714,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         } else if (shape.radiusNm != null && shape.lat != null && shape.lon != null) {
             layer = L.circle([shape.lat, shape.lon], {
@@ -719,6 +722,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
 
@@ -756,6 +760,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
         // Circle from radius
@@ -765,12 +770,13 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
         // Point marker (no geometry — just a flag at the location)
         else if (notam.lat && notam.lon) {
             const icon = L.divIcon({
-                className: 'tfr-icon',
+                className: 'tfr-icon live-adv',
                 html: `<div style="background:#dc2626;color:#fff;font-size:10px;font-weight:700;padding:2px 5px;border-radius:3px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.5)">TFR</div>`,
                 iconAnchor: [15, 10],
             });
@@ -817,7 +823,7 @@ class CockpitMap {
         </svg>`;
 
         const icon = L.divIcon({
-            className: 'pirep-icon',
+            className: 'pirep-icon live-adv',
             html: svg,
             iconSize: [size, size],
             iconAnchor: [size / 2, size / 2],
@@ -1473,8 +1479,16 @@ class CockpitMap {
             const el = typeof this.map.getContainer === 'function' ? this.map.getContainer() : null;
             if (el) el.classList.add('debrief-live-hidden');
             if (this._trafficPopup) { this.map.closePopup(this._trafficPopup); this._trafficPopup = null; }
+            // Any open map popup (TFR, advisory, NOTAM, airspace) shows today's data.
+            this.map.closePopup();
         } catch (err) {
             try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `beginDebrief hide live layers failed: ${err?.message || err}`); } catch (_) {}
+        }
+        try {
+            // Restyle the SUA areas without today's NOTAM activation (VectorMapLayers reads the container class).
+            this._vectorLayers?._scheduleUpdate?.();
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `beginDebrief sua restyle failed: ${err?.message || err}`); } catch (_) {}
         }
         if (this._autoPanBtn) this._autoPanBtn.style.display = 'none';
         this._installDebriefListener();
@@ -1499,6 +1513,7 @@ class CockpitMap {
             }
         };
         step('live layers', () => { this.map.getContainer().classList.remove('debrief-live-hidden'); });
+        step('sua restyle', () => { this._vectorLayers?._scheduleUpdate?.(); });   // today's NOTAM activation back
         step('listener', () => this._removeDebriefListener());
         step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold === true ? false : saved.followHold; });
         step('button', () => { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; });

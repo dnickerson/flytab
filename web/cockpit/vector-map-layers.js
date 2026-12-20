@@ -1154,6 +1154,7 @@ class VectorMapLayers {
 
             const currentIds = new Set();
             const usedLabelPos = [];
+            const debriefHidden = VectorMapLayers._isDebriefHidden(this._map);
             // Ceiling/floor labels only from Z9 (the zoom badge's rounding): at
             // Z8 and out they cluttered the screen and couldn't be read (Dana,
             // 2026-10-18). Polygons, colours and the tap popup stay.
@@ -1170,7 +1171,8 @@ class VectorMapLayers {
 
             for (const sua of areas) {
                 currentIds.add(sua.id);
-                const isActive = suaNotams ? suaNotams.hasActiveNotam(sua) : false;
+                // During a flight replay today's NOTAM activation is not shown (it would be today's, not the flight's).
+                const isActive = (suaNotams && !debriefHidden) ? suaNotams.hasActiveNotam(sua) : false;
                 const existingPoly = this._suaPolygons.get(sua.id);
 
                 if (existingPoly) {
@@ -1985,12 +1987,27 @@ class VectorMapLayers {
         return { active: false, line: 'NOTAM status unknown — not downloaded (needs internet on the ground)' };
     }
 
+    /**
+     * The SUA status line during a flight replay: today's NOTAMs say nothing about the flight's day.
+     * An area active continuously by its published times (NASR, not a NOTAM) still says so.
+     */
+    static _suaReplayStatus(rec) {
+        if (/^\s*continuous\b/i.test(String(rec.active_times || ''))) return { active: true, line: '⚠ Active continuously (published times)' };
+        return { active: false, line: "Replay: today's NOTAM status is not shown" };
+    }
+
+    /** True while a flight replay hides today's data on this map (container class set by CockpitMap.beginDebrief). */
+    static _isDebriefHidden(map) {
+        try { return !!map?.getContainer?.()?.classList?.contains('debrief-live-hidden'); } catch (_) { return false; }
+    }
+
     /** The popup's HTML for these areas (all text escaped: names come from NASR, NOTAM text from the FAA). */
     _airspacePopupHtml(areas) {
         const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         // Floor – ceiling, the way it is read (Dana, 2026-10-19: "SFC – 4,100 ft", not "4,100 ft – SFC").
         const alt = (r) => `${VectorMapLayers._fmtAltFt(r.lower_ft ?? r.lower, true)} – ${VectorMapLayers._fmtAltFt(r.upper_ft ?? r.upper, false)}`;
         const notams = window.SuaNotams;
+        const debriefHidden = VectorMapLayers._isDebriefHidden(this._map);
         const tfrTextShown = new Set();   // a TFR with several areas here: its text once
         const rows = areas.map(({ kind, rec }) => {
             if (kind === 'tfr') {
@@ -2017,7 +2034,9 @@ class VectorMapLayers {
                     <div class="as-pop-alt">${esc(alt(rec))}</div></div>`;
             }
             if (kind === 'sua') {
-                const status = VectorMapLayers._suaNotamStatus(rec, notams, Date.now());
+                const status = debriefHidden
+                    ? VectorMapLayers._suaReplayStatus(rec)
+                    : VectorMapLayers._suaNotamStatus(rec, notams, Date.now());
                 const times = rec.active_times ? String(rec.active_times) : '';
                 return `<div class="as-pop-row as-pop-sua">
                     <div class="as-pop-head"><span class="as-pop-name">${esc(rec.name ?? rec.id)}</span><span class="as-pop-kind">${esc(rec.type || 'SUA')}</span></div>
@@ -2139,9 +2158,7 @@ class VectorMapLayers {
 
         // Check CB/TCU text markers (lower priority — only if no aviation marker hit)
         // Skipped while a flight debrief hides today's weather (map container class set by CockpitMap.beginDebrief).
-        let debriefHidden = false;
-        try { debriefHidden = !!this._map.getContainer?.()?.classList?.contains('debrief-live-hidden'); } catch (_) {}
-        if (!best && !debriefHidden) {
+        if (!best && !VectorMapLayers._isDebriefHidden(this._map)) {
             for (const [, markers] of this._cbTcuMarkers) {
                 for (const m of markers) {
                     if (!m._cbData || !m.getLatLng) continue;

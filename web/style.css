@@ -13817,6 +13817,7 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .debrief-live-hidden .conv-badge,
 .debrief-live-hidden .beam-ht-annotation,
 .debrief-live-hidden .conv-intel-status,
+.debrief-live-hidden .live-adv,
 .debrief-live-hidden .radar-loop-controls { display: none !important; }
 /* While the replay bar shows, an open airport panel (600, child of .map-area) is drawn above it
    (.fr-bar 1000, a child of .leaflet-container). Neither #primaryView nor .leaflet-container starts a
