@@ -20,6 +20,91 @@ class FlightReplayLayers {
         return { traffic: stem + '_traffic.ndjson', weather: stem + '_weather.ndjson' };
     }
 
+    // A companion file that kept its start-time name is accepted when that name time lies from 3 minutes
+    // before to 30 seconds after the flight's first recorded time.
+    static FALLBACK_BEFORE_MS = 180000;
+    static FALLBACK_AFTER_MS = 30000;
+
+    /** Epoch ms (UTC) of a YYYYMMDD_HHMMZ_<kind>.ndjson name, or null for any other name, kind or an invalid date/time. */
+    static timeNamedMs(name, kind) {
+        if (typeof name !== 'string' || (kind !== 'weather' && kind !== 'traffic')) return null;
+        const m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})Z_(weather|traffic)\.ndjson$/.exec(name);
+        if (!m || m[6] !== kind) return null;
+        const [y, mo, d, h, mi] = m.slice(1, 6).map(Number);
+        if (mo < 1 || mo > 12 || h > 23 || mi > 59) return null;
+        const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+        if (d < 1 || d > days) return null;
+        const t = new Date(0);
+        t.setUTCFullYear(y, mo - 1, d);   // not Date.UTC: it maps years 0-99 to 1900-1999
+        t.setUTCHours(h, mi, 0, 0);
+        return t.getTime();
+    }
+
+    /**
+     * Which file to load for one kind. The exact companion name wins when listed; otherwise the time-named file
+     * of that kind nearest to startMs inside the fallback window (a tie: the earlier); otherwise the exact name
+     * (it loads as none). Returns { name, matched: 'exact' | 'time' | null }; never 'time' without a finite startMs.
+     */
+    static pickCompanion(logNames, csvName, kind, startMs) {
+        const names = FlightReplayLayers.companionNames(csvName);
+        const exact = names && (kind === 'weather' || kind === 'traffic') ? names[kind] : null;
+        const list = Array.isArray(logNames) ? logNames : [];
+        if (exact && list.includes(exact)) return { name: exact, matched: 'exact' };
+        if (!exact || !Number.isFinite(startMs)) return { name: exact, matched: null };
+        let best = null, bestT = 0, bestDist = Infinity;
+        for (const n of list) {
+            const t = FlightReplayLayers.timeNamedMs(n, kind);
+            if (t === null) continue;
+            const off = t - startMs;
+            if (off < -FlightReplayLayers.FALLBACK_BEFORE_MS || off > FlightReplayLayers.FALLBACK_AFTER_MS) continue;
+            const dist = Math.abs(off);
+            if (dist < bestDist || (dist === bestDist && t < bestT)) { best = n; bestT = t; bestDist = dist; }
+        }
+        return best !== null ? { name: best, matched: 'time' } : { name: exact, matched: null };
+    }
+
+    /**
+     * Names of the weather/traffic files on the tablet (TileServer GET /flights/logs), or null when the listing
+     * fails, stalls for stallMs or is aborted. Never throws.
+     */
+    static async listLogs({ signal, stallMs } = {}) {
+        if (signal && signal.aborted) return null;
+        const ms = Number.isFinite(stallMs) && stallMs > 0 ? stallMs : FlightReplayLayers.STALL_MS;
+        const ac = new AbortController();
+        let timer = null;
+        let onAbort = null;
+        try {
+            // Resolves 'stop' on stall or abort; the listing request is then aborted too.
+            const stopP = new Promise((r) => {
+                timer = setTimeout(() => r('stop'), ms);
+                if (signal) {
+                    onAbort = () => r('stop');
+                    signal.addEventListener('abort', onAbort, { once: true });
+                }
+            });
+            const work = (async () => {
+                const res = await fetch(FlightReplayLayers.BASE + 'logs', { signal: ac.signal, cache: 'no-store' });
+                if (!res || !res.ok) return null;
+                const list = await res.json();
+                if (!Array.isArray(list)) return null;
+                return list.map((f) => (f && typeof f === 'object' ? f.name : undefined))
+                    .filter((n) => typeof n === 'string' && !n.includes('..')
+                        && /^[A-Za-z0-9_.-]+_(weather|traffic)\.ndjson$/.test(n));
+            })();
+            work.catch(() => {});   // a request that lost the race to stopP may still reject later
+            const got = await Promise.race([work, stopP]);
+            if (got === 'stop') { try { ac.abort(); } catch (_) { /* ignore */ } return null; }
+            return got;
+        } catch (_) {
+            try { ac.abort(); } catch (_e) { /* ignore */ }
+            return null;
+        } finally {
+            clearTimeout(timer);
+            if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        }
+    }
+
     static _log(msg) {
         try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', msg); } catch (_) { /* logging must not fail a load */ }
     }
@@ -104,9 +189,11 @@ class FlightReplayLayers {
 
     /**
      * Loads both companion files of a flight at once. Resolves { traffic, weather, status }; never rejects.
-     * onStatus(kind, status) fires per file when it ends.
+     * onStatus(kind, status) fires per file when it ends. With a finite startMs (epoch ms of the flight's first
+     * recorded time) a kind whose exact companion name is not on the tablet falls back to a time-named file
+     * (pickCompanion); without one, or when the listing fails, the exact names are used.
      */
-    static async load(csvName, { signal, onStatus } = {}) {
+    static async load(csvName, { signal, onStatus, startMs } = {}) {
         const w = FlightReplayLayers.newWeather();
         const out = { traffic: [], weather: w, status: { traffic: 'none', weather: 'none' } };
         const names = FlightReplayLayers.companionNames(csvName);
@@ -116,6 +203,22 @@ class FlightReplayLayers {
             FlightReplayLayers._log(`${kind}: ${status}, ${bytes} bytes${extra || ''}`);
             try { if (onStatus) onStatus(kind, status); } catch (_) { /* a listener must not fail a load */ }
         };
+        if (Number.isFinite(startMs)) {
+            const logs = await FlightReplayLayers.listLogs({ signal, stallMs: FlightReplayLayers.STALL_MS });
+            if (signal && signal.aborted) {
+                done('traffic', 'none', 0, ', aborted before reading');
+                done('weather', 'none', 0, ', aborted before reading');
+                return out;
+            }
+            if (logs) {
+                for (const kind of ['traffic', 'weather']) {
+                    const p = FlightReplayLayers.pickCompanion(logs, csvName, kind, startMs);
+                    if (p.matched !== 'time') continue;
+                    FlightReplayLayers._log(`${kind}: ${names[kind]} not on the tablet, using ${p.name} (start-time name)`);
+                    names[kind] = p.name;
+                }
+            }
+        }
         let tBad = 0;
         const snaps = [];
         const loadTraffic = async () => {
