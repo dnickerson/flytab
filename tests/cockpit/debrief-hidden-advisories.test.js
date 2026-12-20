@@ -165,8 +165,10 @@ describe('CockpitMap begin/endDebrief', () => {
         expect(container.classList.contains('debrief-live-hidden')).toBe(true);
         expect(c.map.closePopup).toHaveBeenCalledWith();
         expect(c._vectorLayers._scheduleUpdate).toHaveBeenCalledTimes(1);
+        c.map.closePopup.mockClear();
         c.endDebrief();
         expect(container.classList.contains('debrief-live-hidden')).toBe(false);
+        expect(c.map.closePopup).toHaveBeenCalledWith();   // a replay-time popup does not stay into live mode
         expect(c._vectorLayers._scheduleUpdate).toHaveBeenCalledTimes(2);
     });
     it('a failing SUA restyle does not stop beginDebrief', () => {
@@ -207,6 +209,30 @@ describe('SUA: no NOTAM activation during a replay', () => {
             expect(poly.options.fillOpacity).toBe(hidden ? VectorMapLayers.SUA_STYLES.MOA.fillOpacity : VectorMapLayers.SUA_ACTIVE_OVERRIDES.fillOpacity);
             expect(v._addSuaLabel).toHaveBeenCalledWith(MOA, !hidden, expect.any(Array));
         }
+    });
+
+    it('an area already drawn active is restyled inactive (and its label) when a replay starts, and back after', async () => {
+        window.SuaNotams = { hasActiveNotam: () => true, refresh: () => Promise.resolve(), getNotam: () => null };
+        const v = vml(false);
+        v._suaLayer = layerGroup(); v._suaPolygons = new Map();
+        v._nasr = { getSuaInBounds: async () => [MOA] };
+        v._addSuaLabel = vi.fn();
+        await v._updateSua(34, -80, 35, -79, 10);
+        const poly = v._suaPolygons.get('m1');
+        expect(poly._suaActive).toBe(true);
+        poly.setStyle = vi.fn();
+        const lbl = { setIcon: vi.fn(), _suaStack: 0 };
+        v._suaPolygons.set('m1_lbl', lbl);
+        const container = v._map.getContainer();
+        container.classList.add('debrief-live-hidden');
+        await v._updateSua(34, -80, 35, -79, 10);
+        expect(poly._suaActive).toBe(false);
+        expect(poly.setStyle).toHaveBeenLastCalledWith(VectorMapLayers.SUA_STYLES.MOA);
+        expect(lbl.setIcon.mock.lastCall[0].className).not.toContain('sua-lbl-active');
+        container.classList.remove('debrief-live-hidden');
+        await v._updateSua(34, -80, 35, -79, 10);
+        expect(poly._suaActive).toBe(true);
+        expect(lbl.setIcon.mock.lastCall[0].className).toContain('sua-lbl-active');
     });
 
     it('the airspace popup shows no NOTAM status from today during a replay', () => {

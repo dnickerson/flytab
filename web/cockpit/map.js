@@ -1513,6 +1513,7 @@ class CockpitMap {
             }
         };
         step('live layers', () => { this.map.getContainer().classList.remove('debrief-live-hidden'); });
+        step('popup', () => { this.map.closePopup(); });   // a popup opened in the replay lacks today's TFRs / NOTAM status
         step('sua restyle', () => { this._vectorLayers?._scheduleUpdate?.(); });   // today's NOTAM activation back
         step('listener', () => this._removeDebriefListener());
         step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold === true ? false : saved.followHold; });
