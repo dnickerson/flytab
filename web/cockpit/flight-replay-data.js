@@ -127,7 +127,15 @@ class FlightReplayData {
         return {
             zulu: FlightPlotsData.formatZulu(data.times[idx]),
             altFt: at('altitude_ft'), gsKt: at('speed_kts'), rpm: at('RPM'), mp: at('MP'), ff: at('Fuel Flow'),
-            maxCht, cht, egt, maxEgt, pctPwr: at('Final_Percent_Power')
+            maxCht, cht, egt, maxEgt, pctPwr: at('Final_Percent_Power'),
+            mixture: FlightReplayData.MIXTURE[data.text?.Operating_Condition?.[idx]] ?? null
         };
     }
+
+    /**
+     * The Pi's recorded Operating_Condition as the bar shows it. The Pi estimates it each second from fuel
+     * flow against the flow expected at best power / best economy for the MP and RPM (engine_monitor.py
+     * calculate_power_and_mode); it is not a measured EGT peak. Anything else ('', '---') shows nothing.
+     */
+    static MIXTURE = Object.freeze({ LEAN: 'LOP', RICH: 'ROP', PEAK: 'PEAK' });
 }

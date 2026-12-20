@@ -183,6 +183,15 @@ describe('barValues', () => {
         expect(b.maxEgt).toEqual({ value: null, cyl: null });
         expect(b.pctPwr).toBeNull();
     });
+    it('mixture: the recorded Operating_Condition LEAN / RICH / PEAK reads LOP / ROP / PEAK; blank, unknown or absent is null', () => {
+        const data = mk([{ t: 0 }, { t: 1000 }, { t: 2000 }, { t: 3000 }, { t: 4000 }]);
+        data.text = { Operating_Condition: ['LEAN', 'RICH', 'PEAK', '', '---'] };
+        expect([0, 1, 2, 3, 4].map((i) => FlightReplayData.barValues(data, i).mixture)).toEqual(['LOP', 'ROP', 'PEAK', null, null]);
+        expect(FlightReplayData.barValues(mk([{ t: 0 }]), 0).mixture).toBeNull();   // no text at all
+        const short = mk([{ t: 0 }, { t: 1000 }]);
+        short.text = { Operating_Condition: ['LEAN'] };
+        expect(FlightReplayData.barValues(short, 1).mixture).toBeNull();            // shorter than times
+    });
     it('gives null for a missing Fuel Flow column and blank CHTs', () => {
         const data = mk([{ t: 0, rpm: 2400 }]);
         const b = FlightReplayData.barValues(data, 0);

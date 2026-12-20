@@ -551,6 +551,10 @@ class FlightReplay {
         for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'change', 'blur']) els.scrub.addEventListener(ev, () => { this._scrubDragging = false; }, { passive: true });
         els.scrub.addEventListener('input', () => this.seek(Number(els.scrub.value)));
         row1.appendChild(els.scrub);
+        // Follow replay sits with the controls: shown and hidden, it does not reflow the engine line.
+        els.follow = this._btn('fr-btn fr-follow', 'Follow replay', () => { this._setFollow(true); this._panToMarker(); });
+        els.follow.hidden = true;
+        row1.appendChild(els.follow);
         for (const kind of ['traffic', 'weather']) {
             const b = els[kind] = this._btn('fr-btn fr-layer', kind.toUpperCase(), () => this._toggleLayer(kind));
             b.dataset.layer = kind;
@@ -583,10 +587,12 @@ class FlightReplay {
             wrap.appendChild(this._el('span', 'fr-label', '%PWR'));
             els.pwr = this._el('span', 'fr-val fr-pwr', '—');
             wrap.appendChild(els.pwr);
+            // LOP / ROP / PEAK as the Pi recorded it (FlightReplayData.MIXTURE); empty when not recorded.
+            els.mix = this._el('span', 'fr-val fr-mix', '');
+            wrap.appendChild(els.mix);
             row2.appendChild(wrap);
         }
-        // Row 3: the four CHTs then the four EGTs; the cylinder number carries a colour square, the value stays ink.
-        const row3 = this._el('div', 'fr-row fr-temps');
+        // Same line: the four CHTs then the four EGTs; the cylinder number carries a colour square, the value stays ink.
         els.temps = { CHT: [], EGT: [] };
         for (const group of ['CHT', 'EGT']) {
             const g = this._el('span', 'fr-group');
@@ -601,14 +607,11 @@ class FlightReplay {
                 els.temps[group].push(v);
                 g.appendChild(cell);
             }
-            row3.appendChild(g);
+            row2.appendChild(g);
         }
         els.nogps = this._el('span', 'fr-nogps', '');
         row2.appendChild(els.nogps);
-        els.follow = this._btn('fr-btn fr-follow', 'Follow replay', () => { this._setFollow(true); this._panToMarker(); });
-        els.follow.hidden = true;
-        row2.appendChild(els.follow);
-        bar.appendChild(row1); bar.appendChild(row2); bar.appendChild(row3);
+        bar.appendChild(row1); bar.appendChild(row2);
         (this._map().getContainer?.() || document.body).appendChild(bar);
     }
 
@@ -715,6 +718,7 @@ class FlightReplay {
         e.alt.textContent = num(vals.altFt); e.gs.textContent = num(vals.gsKt);
         e.rpm.textContent = num(vals.rpm); e.mp.textContent = num(vals.mp, 1); e.ff.textContent = num(vals.ff, 1);
         e.pwr.textContent = vals.pctPwr == null ? '—' : `${Math.round(vals.pctPwr)}%`;
+        e.mix.textContent = vals.mixture || '';
         const temps = (group, arr, hot) => arr.forEach((v, i) => {
             const el = e.temps[group][i];
             el.textContent = v == null ? '—' : String(Math.round(v));

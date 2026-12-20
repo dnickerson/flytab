@@ -13589,12 +13589,11 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-btn { min-height: var(--fp-touch); min-width: var(--fp-touch); padding: 0 14px; border: 1px solid var(--fp-rule); border-radius: 10px; background: var(--fp-panel); color: var(--fp-ink); font-size: 15px; font-weight: 600; }
 .fr-btn.fr-on { border-color: var(--accent); color: var(--accent); }
 .fr-scrub { flex: 1; min-width: 160px; min-height: var(--fp-touch); accent-color: var(--accent); }
-.fr-values { gap: 16px; }
+.fr-values { gap: 6px 16px; }
 .fr-zulu { font-size: 18px; font-weight: 700; color: var(--fp-ink); }
 .fr-field { display: inline-flex; align-items: baseline; gap: 4px; }
 .fr-label { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
 .fr-val { font-size: 16px; font-weight: 700; color: var(--fp-ink); }
-.fr-temps { gap: 6px 20px; }
 .fr-group { display: inline-flex; align-items: baseline; gap: 10px; }
 .fr-cyl { display: inline-flex; align-items: baseline; gap: 3px; }
 .fr-cyl-key { width: 8px; height: 8px; border-radius: 2px; align-self: center; }
@@ -13604,7 +13603,8 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
 .fr-cyl-key-4 { background: var(--fp-cyl-4); }
 .fr-cyl-n { font-size: 12px; font-weight: 500; color: var(--fp-muted); }
 .fr-val.fr-hot { font-weight: 900; }
-.fr-temps .fr-val { min-width: 4ch; text-align: right; }
+.fr-group .fr-val { min-width: 4ch; text-align: right; }
+.fr-mix:empty { display: none; }
 .fr-nogps { font-size: 15px; font-weight: 700; color: var(--fp-ink-2); }
 .fr-nogps:empty { display: none; }
 .fr-marker { background: transparent; border: 0; }

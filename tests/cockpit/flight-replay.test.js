@@ -174,6 +174,36 @@ describe('playback', () => {
         r.stop();
     });
 
+    it('two rows: controls (with Follow replay) and one engine line with %PWR, the mixture, the four CHTs and the four EGTs', () => {
+        const r = new FlightReplay(cm);
+        const d = makeData(100);
+        d.text = { Operating_Condition: Array.from({ length: 100 }, (_, i) => (i < 50 ? 'RICH' : 'LEAN')) };
+        r.start({ data: d, momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
+        const rows = [...bar().querySelectorAll('.fr-row')];
+        expect(rows).toHaveLength(2);
+        expect(rows[0].contains(btn('Follow replay'))).toBe(true);
+        expect(rows[0].querySelector('.fr-scrub')).not.toBeNull();
+        const line = rows[1];
+        expect(line.querySelector('.fr-pwr')).not.toBeNull();
+        expect(line.querySelectorAll('.fr-cyl[data-group="CHT"]')).toHaveLength(4);
+        expect(line.querySelectorAll('.fr-cyl[data-group="EGT"]')).toHaveLength(4);
+        const mix = line.querySelector('.fr-mix');
+        expect(mix.textContent).toBe('ROP');
+        // order on the line: %PWR, then the mixture, then CHT, then EGT
+        const order = [line.querySelector('.fr-pwr'), mix, line.querySelector('.fr-cyl[data-group="CHT"]'), line.querySelector('.fr-cyl[data-group="EGT"]')];
+        for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        r.seek(T0 + 60000);
+        expect(mix.textContent).toBe('LOP');
+        r.stop();
+    });
+
+    it('no recorded mixture: the mixture shows nothing', () => {
+        const r = new FlightReplay(cm);
+        r.start({ data: makeData(100), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
+        expect(bar().querySelector('.fr-mix').textContent).toBe('');
+        r.stop();
+    });
+
     it('a 0 CHT and a 0 EGT show 0, not a dash', () => {
         const r = new FlightReplay(cm);
         r.start({ data: makeData(100, { cols: (c) => { c['CHT 3'].fill(0); c['EGT 2'].fill(0); } }), momentMs: T0 + 3000, onEngine() {}, onAbort() {} });
