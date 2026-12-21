@@ -1112,13 +1112,15 @@ class CockpitMap {
 
     _updateOwnship(sit) {
         // Debrief fail-safe (before the fix check): the aircraft is moving, so
-        // the replay must give the map back. Home/backup Stratux speed is ignored.
+        // the replay must give the map back. Home/backup Stratux speed is ignored,
+        // except when the Home Stratux IP is the flight Stratux IP: then "home" is
+        // the aircraft, and ignoring its speed would keep a replay on in flight.
         // Wrapped: this runs on every situation in flight and must never stop own-ship updating.
         // If the home check fails, treat the speed as real (abort): the safe direction.
         try {
             if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT) {
                 let home = false;
-                try { home = !!window.app?.flightRecorder?.isOnHomeStratux?.(); }
+                try { home = !!window.app?.flightRecorder?.isOnHomeStratux?.() && !CockpitMap._homeIsFlightStratux(); }
                 catch (err) {
                     try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `home check failed, treated as not home: ${err?.message || err}`); } catch (_) {}
                 }
@@ -1456,11 +1458,43 @@ class CockpitMap {
 
     // ========== Debrief hold (flight debrief replay) ==========
 
-    /** 'flight' when a debrief must not start: recording, or own-ship moving in the last 5 s. */
+    /**
+     * Why a debrief must not start, or null: 'flight' (recording, or own-ship moving in the last
+     * 5 s), 'engine' (a fresh engine reading at or above DEBRIEF_RPM), 'saving' (the recorder is
+     * still saving and renaming the last flight, or recovering one after a restart).
+     */
     debriefBlocked() {
-        if (window.app?.flightRecorder?.recording) return 'flight';
+        const rec = window.app?.flightRecorder;
+        if (rec?.recording) return 'flight';
         if (Date.now() - (this._lastFastGsAt || 0) < CockpitMap.DEBRIEF_GS_FRESH_MS) return 'flight';
+        if (this._debriefEngineRunning()) return 'engine';
+        if (rec?.busy) return 'saving';
         return null;
+    }
+
+    /**
+     * The engine is running: a FRESH reading (readingAge, as the recorder's auto-start uses) at or
+     * above DEBRIEF_RPM. Needs neither the recorder nor Stratux. A Pi repeating its last reading is
+     * not fresh. If the check throws, treat the engine as running (the safe direction).
+     */
+    _debriefEngineRunning() {
+        try {
+            const e = window.app?.engineClient;
+            const rpm = e?.lastData?.data?.RPM;
+            if (typeof rpm !== 'number' || !(rpm >= CockpitMap.DEBRIEF_RPM)) return false;
+            const age = e.readingAge ?? e.dataAge ?? Infinity;
+            return age < CockpitMap.DEBRIEF_ENGINE_FRESH_MS;
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `engine check failed, treated as running: ${err?.message || err}`); } catch (_) {}
+            return true;
+        }
+    }
+
+    /** The Home Stratux IP is the flight Stratux IP (so "home" is the aircraft). */
+    static _homeIsFlightStratux() {
+        if (typeof Settings === 'undefined') return false;
+        const home = String(Settings.homeStratuxIp ?? '').trim();
+        return !!home && home === String(Settings.stratuxIp ?? '').trim();
     }
 
     isDebriefing() { return !!this._debriefHold; }
@@ -1549,15 +1583,32 @@ class CockpitMap {
     }
 
     _installDebriefListener() {
-        if (this._debriefStartedHandler) return;
-        this._debriefStartedHandler = () => this._abortDebrief();
-        window.addEventListener('flightsync:started', this._debriefStartedHandler);
+        if (!this._debriefStartedHandler) {
+            this._debriefStartedHandler = () => this._abortDebrief();
+            window.addEventListener('flightsync:started', this._debriefStartedHandler);
+        }
+        // Engine start ends the replay even with no recorder or Stratux (Pi only).
+        const eng = window.app?.engineClient;
+        if (!this._debriefEngineHandler && typeof eng?.addEventListener === 'function') {
+            this._debriefEngineHandler = () => {
+                try { if (this._debriefHold && this._debriefEngineRunning()) this._abortDebrief(); } catch (_) {}
+            };
+            this._debriefEngineTarget = eng;
+            eng.addEventListener('engine:data', this._debriefEngineHandler);
+        }
     }
 
     _removeDebriefListener() {
-        if (!this._debriefStartedHandler) return;
-        window.removeEventListener('flightsync:started', this._debriefStartedHandler);
-        this._debriefStartedHandler = null;
+        if (this._debriefStartedHandler) {
+            window.removeEventListener('flightsync:started', this._debriefStartedHandler);
+            this._debriefStartedHandler = null;
+        }
+        if (this._debriefEngineHandler) {
+            const t = this._debriefEngineTarget, h = this._debriefEngineHandler;
+            this._debriefEngineHandler = null;
+            this._debriefEngineTarget = null;
+            t?.removeEventListener?.('engine:data', h);
+        }
     }
 
     /** Stop following own-ship until released. Auto-pan off: nothing to hold (the button would need two taps). */
@@ -2483,6 +2534,8 @@ CockpitMap.FOLLOW_MIN_DRIFT_PX = 2;
 // Debrief fail-safe: own-ship at or above this ground speed (kt) ends a replay; it can't start within FRESH_MS of it.
 CockpitMap.DEBRIEF_GS_KT = 10;
 CockpitMap.DEBRIEF_GS_FRESH_MS = 5000;
+CockpitMap.DEBRIEF_RPM = 500;                  // FlightRecorder.RPM_START_THRESHOLD
+CockpitMap.DEBRIEF_ENGINE_FRESH_MS = 5000;     // FlightRecorder.FRESH_DATA_MS
 CockpitMap.PILOT_DRAG_PX = 20;       // a drag this far holds follow; less is a tap (CLAUDE.md: >20 px = drag)
 // Debounced map-layer refreshes run at most this long after the first request (B2).
 CockpitMap.LAYER_MAX_WAIT_MS = 2000;

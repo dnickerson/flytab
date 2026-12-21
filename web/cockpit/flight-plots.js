@@ -54,6 +54,10 @@ class FlightPlots {
     static STORE_TIMEOUT_MS = 10000;
     static REASON_NO_GPS = 'No GPS position in this recording';
     static REASON_BLOCKED = 'Not available during a flight';
+    static REASON_ENGINE = 'Not available with the engine running';
+    static REASON_SAVING = 'Saving the last flight \u2014 try again in a moment';
+    /** CockpitMap.debriefBlocked() codes; any other truthy code reads as REASON_BLOCKED. */
+    static BLOCK_REASONS = { engine: FlightPlots.REASON_ENGINE, saving: FlightPlots.REASON_SAVING };
     static PINCH_MIN_PX = 40;                         // horizontal finger gap below this counts as this
 
     constructor() {
@@ -323,7 +327,11 @@ class FlightPlots {
         }
         const cm = this._cockpitMap();
         if (!cm || typeof FlightReplay === 'undefined') return FlightPlots.REASON_BLOCKED;
-        try { return cm.debriefBlocked() ? FlightPlots.REASON_BLOCKED : null; } catch { return FlightPlots.REASON_BLOCKED; }
+        try {
+            const code = cm.debriefBlocked();
+            if (!code) return null;
+            return FlightPlots.BLOCK_REASONS[code] || FlightPlots.REASON_BLOCKED;
+        } catch { return FlightPlots.REASON_BLOCKED; }
     }
 
     _setViewReason(why) {
@@ -385,15 +393,29 @@ class FlightPlots {
     }
 
     /**
-     * The map ended the replay by itself (aircraft moving, recording started): back to a clean map for
-     * flight. hide() brings the pages the replay set aside back (the logbook behind PLOT ENGINE DATA);
-     * the MAP tab then closes them, as a tap on MAP does.
+     * The map ended the replay by itself (engine started, aircraft moving, recording started): back to
+     * the map for flight. Closes only what the replay owns: Flight Data, the pages it set aside (the
+     * logbook or flight upload page behind PLOT ENGINE DATA, which hide() would bring back over the
+     * map) and the airport panel (it may show the recorded METAR). Pages the pilot opened during the
+     * replay without the tab bar (plates, fuel, IFR clearance) stay open. Every step runs even if one throws.
      */
     _abortToMap() {
-        this.hide();
-        try { window.app?.tabBar?.selectTab?.('map'); } catch (e) {
-            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', 'abort to map failed: ' + (e && e.message ? e.message : e)); } catch (_) {}
+        const log = (what, e) => {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `abort to map: ${what} failed: ${e && e.message ? e.message : e}`); } catch (_) {}
+        };
+        const away = this._awayEls.slice();          // hide() empties it
+        try { this.hide(); } catch (e) {
+            log('hide', e);
+            try { this._restoreAway(); } catch (e2) { log('restore', e2); }
+            try { this._el.classList.remove('visible'); } catch (e2) { log('close', e2); }
+            try { this._setMapControlsVisible(true); } catch (e2) { log('controls', e2); }
         }
+        const app = window.app;
+        for (const comp of [app?.logbook, app?.flightUpload]) {
+            try { if (comp?._el && away.includes(comp._el)) comp.hide(); } catch (e) { log('set-aside page', e); }
+        }
+        try { app?.airportPopup?.close?.(); } catch (e) { log('airport panel', e); }
+        try { app?.tabBar?._setActiveTab?.('map'); } catch (e) { log('tab', e); }
     }
 
     /** Idempotent: stop the replay (removes layer and bar, ends the map hold) and bring the hidden pages back. */

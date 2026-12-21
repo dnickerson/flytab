@@ -179,6 +179,21 @@ describe('Map / Engine switch', () => {
         expect(reason()).toBe('');
     });
 
+    it('engine running / recorder saving: each shows its own reason, nothing hidden', async () => {
+        await openFlight();
+        blocked = 'engine';
+        click(mapBtn());
+        expect(reason()).toBe('Not available with the engine running');
+        expect(cm.beginDebrief).not.toHaveBeenCalled();
+        blocked = 'saving';
+        click(mapBtn());
+        expect(reason()).toBe('Saving the last flight \u2014 try again in a moment');
+        expect(page().classList.contains('debrief-away')).toBe(false);
+        blocked = null;
+        click(mapBtn());
+        expect(cm.beginDebrief).toHaveBeenCalledTimes(1);
+    });
+
     it('beginDebrief refusing at tap time undoes the away classes and shows the reason', async () => {
         await openFlight();
         cm.beginDebrief.mockImplementationOnce(() => false);
@@ -236,34 +251,90 @@ describe('leaving while the replay plays', () => {
     });
 });
 
-describe('the map ending the replay by itself returns to a clean map (review finding)', () => {
+describe('the map ending the replay by itself returns to a clean map (review findings)', () => {
+    /** A real TabBar whose other pages are spies: the abort must not close them. */
+    function tabBar(extra = {}) {
+        const tb = Object.create(TabBar.prototype);
+        tb._tabBar = document.createElement('div');
+        for (const id of ['map', 'more', 'eng']) {
+            const b = document.createElement('button');
+            b.className = 'tab-btn' + (id === 'more' ? ' active' : '');
+            b.dataset.tab = id;
+            tb._tabBar.appendChild(b);
+        }
+        tb._comps = { flightPlots: fp, ...extra };
+        tb._closeMoreDrawer = vi.fn();
+        tb._moreBackdrop = document.createElement('div');
+        window.app.tabBar = tb;
+        return tb;
+    }
+    const activeTab = () => window.app.tabBar._tabBar.querySelector('.tab-btn.active')?.dataset.tab;
+
     it('opened from the logbook: the logbook does not come back over the map; MAP is selected', async () => {
         const lb = document.createElement('div');
         lb.className = 'logbook-page visible lb-test';
         document.body.appendChild(lb);
-        const logbook = { hide: vi.fn(() => { lb.classList.remove('visible'); document.querySelector('.leaflet-control-container').style.display = ''; }) };
-        const tb = Object.create(TabBar.prototype);
-        tb._tabBar = document.createElement('div');
-        tb._comps = { flightPlots: fp, logbook };
-        tb._closeMoreDrawer = vi.fn();
-        window.app.tabBar = tb;
+        const logbook = { _el: lb, hide: vi.fn(() => { lb.classList.remove('visible'); }) };
+        window.app.logbook = logbook;
+        tabBar({ logbook });
         await openFlight();
         click(mapBtn());
         expect(lb.classList.contains('debrief-away')).toBe(true);
         aborter();
-        expect(logbook.hide).toHaveBeenCalled();
+        expect(logbook.hide).toHaveBeenCalledTimes(1);
         expect(document.querySelector('.logbook-page.visible')).toBeNull();
         expect(document.querySelector('.debrief-away')).toBeNull();
         expect(page().classList.contains('visible')).toBe(false);
         expect(controlsHidden()).toBe(false);
+        expect(activeTab()).toBe('map');
     });
+
+    it('pages opened during the replay without the tab bar stay open (plates, fuel, IFR clearance)', async () => {
+        const plates = { closeViewer: vi.fn() }, fuel = { hide: vi.fn() }, clr = { hide: vi.fn() };
+        const logbook = { _el: document.createElement('div'), hide: vi.fn() };   // not set aside: not closed either
+        window.app.logbook = logbook;
+        tabBar({ approachCharts: plates, fuelOverlay: fuel, ifrClearance: clr, logbook });
+        await openFlight();
+        click(mapBtn());
+        aborter();
+        expect(plates.closeViewer).not.toHaveBeenCalled();
+        expect(fuel.hide).not.toHaveBeenCalled();
+        expect(clr.hide).not.toHaveBeenCalled();
+        expect(logbook.hide).not.toHaveBeenCalled();
+        expect(page().classList.contains('visible')).toBe(false);
+        expect(activeTab()).toBe('map');
+    });
+
+    it('closes the airport panel (it may show the recorded METAR)', async () => {
+        const airportPopup = { close: vi.fn() };
+        window.app.airportPopup = airportPopup;
+        await openFlight();
+        click(mapBtn());
+        aborter();
+        expect(airportPopup.close).toHaveBeenCalledTimes(1);
+    });
+
     it('no tab bar (or it throws): the page still closes', async () => {
-        window.app.tabBar = { selectTab: () => { throw new Error('boom'); } };
+        window.app.tabBar = { _setActiveTab: () => { throw new Error('boom'); }, selectTab: () => { throw new Error('boom'); } };
+        window.app.airportPopup = { close: () => { throw new Error('boom'); } };
         await openFlight();
         click(mapBtn());
         aborter();
         expect(page().classList.contains('visible')).toBe(false);
         expect(document.querySelector('.debrief-away')).toBeNull();
+    });
+
+    it('hide() throwing: the page is still closed, set-aside pages restored, map controls shown', async () => {
+        const lb = document.createElement('div');
+        lb.className = 'logbook-page visible lb-test';
+        document.body.appendChild(lb);
+        await openFlight();
+        click(mapBtn());
+        fp._destroyCharts = () => { throw new Error('boom'); };
+        aborter();
+        expect(page().classList.contains('visible')).toBe(false);
+        expect(document.querySelector('.debrief-away')).toBeNull();
+        expect(controlsHidden()).toBe(false);
     });
 });
 

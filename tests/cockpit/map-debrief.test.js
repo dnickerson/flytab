@@ -313,6 +313,105 @@ describe('debriefBlocked', () => {
     });
 });
 
+describe('flight-safety review 12-20: engine, recorder busy, home IP = flight Stratux', () => {
+    /** A fake EngineClient: an EventTarget with lastData.data.RPM and readingAge (ms). */
+    function engine(rpm, ageMs = 0) {
+        const e = new EventTarget();
+        e.lastData = { data: { RPM: rpm } };
+        e.age = ageMs;
+        Object.defineProperty(e, 'readingAge', { get() { return this.age; }, configurable: true });
+        return e;
+    }
+    const reading = (e, rpm, ageMs = 0) => { e.lastData = { data: { RPM: rpm } }; e.age = ageMs; e.dispatchEvent(new Event('engine:data')); };
+
+    it('fresh RPM >= 500 blocks a replay (engine), with no recorder running', () => {
+        window.app.engineClient = engine(500);
+        const c = mapCtx();
+        expect(c.debriefBlocked()).toBe('engine');
+        expect(c.beginDebrief(() => {})).toBe(false);
+        expect(c.isDebriefing()).toBe(false);
+    });
+    it('RPM 499, a stale 900 RPM reading (6 s old) or no engine monitor does not block', () => {
+        const c = mapCtx();
+        window.app.engineClient = engine(499);
+        expect(c.debriefBlocked()).toBe(null);
+        window.app.engineClient = engine(900, 6000);
+        expect(c.debriefBlocked()).toBe(null);
+        window.app.engineClient = { lastData: null, readingAge: Infinity };
+        expect(c.debriefBlocked()).toBe(null);
+        delete window.app.engineClient;
+        expect(c.debriefBlocked()).toBe(null);
+    });
+    it('an engine client that throws fails safe: blocked', () => {
+        window.app.engineClient = { get lastData() { throw new Error('boom'); } };
+        expect(mapCtx().debriefBlocked()).toBe('engine');
+    });
+    it('aborts when a fresh RPM >= 500 reading arrives during the replay (no Stratux, no recorder)', () => {
+        const e = engine(0);
+        window.app.engineClient = e;
+        const c = mapCtx();
+        const cb = vi.fn();
+        expect(c.beginDebrief(cb)).toBe(true);
+        reading(e, 450);
+        expect(c.isDebriefing()).toBe(true);
+        reading(e, 900, 6000);                 // stale: not evidence
+        expect(c.isDebriefing()).toBe(true);
+        reading(e, 900);
+        expect(c.isDebriefing()).toBe(false);
+        expect(cb).toHaveBeenCalledTimes(1);
+        expect(c.map.getContainer().classList.contains('debrief-live-hidden')).toBe(false);
+    });
+    it('the engine listener is removed when the replay ends', () => {
+        const e = engine(0);
+        window.app.engineClient = e;
+        const c = mapCtx();
+        const cb = vi.fn();
+        c.beginDebrief(cb);
+        c.endDebrief();
+        reading(e, 900);
+        expect(cb).not.toHaveBeenCalled();
+        expect(c._debriefEngineHandler).toBeFalsy();
+    });
+    it('home Stratux IP equal to the flight Stratux IP: speed is not exempt (aborts and blocks)', () => {
+        global.Settings.homeStratuxIp = ' 192.168.10.1 ';
+        global.Settings.stratuxIp = '192.168.10.1';
+        window.app.flightRecorder.isOnHomeStratux = () => true;
+        const c = mapCtx();
+        const cb = vi.fn();
+        c.beginDebrief(cb);
+        c._updateOwnship(SIT(12));
+        expect(cb).toHaveBeenCalledTimes(1);
+        expect(c.isDebriefing()).toBe(false);
+        expect(c.debriefBlocked()).toBe('flight');
+    });
+    it('a different home IP keeps the exemption', () => {
+        global.Settings.homeStratuxIp = '192.168.1.212';
+        global.Settings.stratuxIp = '192.168.10.1';
+        window.app.flightRecorder.isOnHomeStratux = () => true;
+        const c = mapCtx();
+        const cb = vi.fn();
+        c.beginDebrief(cb);
+        c._updateOwnship(SIT(12));
+        expect(cb).not.toHaveBeenCalled();
+        expect(c.isDebriefing()).toBe(true);
+    });
+    it('recorder stopping or recovering blocks (saving)', () => {
+        window.app.flightRecorder.busy = true;
+        const c = mapCtx();
+        expect(c.debriefBlocked()).toBe('saving');
+        expect(c.beginDebrief(() => {})).toBe(false);
+    });
+    it('FlightRecorder.busy: true while stopping or recovering', () => {
+        const r = Object.create(FlightRecorder.prototype);
+        r._stopping = null; r._recovering = false;
+        expect(r.busy).toBe(false);
+        r._stopping = Promise.resolve();
+        expect(r.busy).toBe(true);
+        r._stopping = null; r._recovering = true;
+        expect(r.busy).toBe(true);
+    });
+});
+
 describe('FlightRecorder.isOnHomeStratux', () => {
     const mk = (on) => {
         global.Settings = { homeStratuxNoRecord: on, homeStratuxIp: '192.168.1.212' };

@@ -1080,6 +1080,9 @@ class FlightRecorder {
      * recording, and on a forgotten home address in flight nothing arrives from
      * it, so the engine (or nothing) decides as usual.
      */
+    /** Still saving/renaming the last flight (stop) or recovering one after a restart: the replay waits. */
+    get busy() { return !!(this._stopping || this._recovering); }
+
     /** The home-Stratux condition, without _onHomeStratux()'s _homeLogged side effect (read-only; the map's debrief fail-safe uses it). */
     isOnHomeStratux() {
         if (typeof Settings === 'undefined' || !Settings.homeStratuxNoRecord) return false;
