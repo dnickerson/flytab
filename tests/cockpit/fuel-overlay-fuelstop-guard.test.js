@@ -13,15 +13,17 @@
  * "Measured: 36.0 gal" with 26.0 gal in the tanks.
  *
  * Contracts covered:
- *  1. Restored-but-untouched tics are refused, before any state mutation, and
- *     `initialized_at` is NOT re-stamped (so the Continue gate stays red).
+ *  1. Restored-but-untouched tics are never written: the stop is saved (tic marks
+ *     are optional since 2026-12-20, see fuel-overlay-fuelstop-after.test.js) but
+ *     tracked fuel is untouched and `initialized_at` is NOT re-stamped (so the
+ *     Continue gate stays red).
  *  2. A reading the pilot actually entered records normally.
  *  3. A reading that legitimately EQUALS the restored one is accepted once confirmed
  *     with a ± nudge — a correct action is never made impossible.
  *  4. Slider, number field and ± button all count as entering the reading.
  *  5. Each show() starts untouched; each successful record consumes the reading.
- *  6. The pre-existing 0/0 guard is intact — ticToGallons(0) is a non-zero ~2.24 gal,
- *     so computed gallons can never stand in for "nothing entered".
+ *  6. A touched 0/0 is treated as not entered — ticToGallons(0) is a non-zero ~2.24
+ *     gal, so computed gallons can never stand in for "nothing entered".
  *  7. The preflight APPLY path is unaffected by all of the above.
  *
  * Everything below drives the REAL FuelOverlay through the DOM its own _buildDOM()
@@ -142,8 +144,8 @@ async function recordStop(gallons = 12) {
 
 /* ------------------------------------------------------------------ tests */
 
-describe('fuel stop record — requires a reading entered this session', () => {
-    it('refuses the restored departure reading when no tic control was touched', async () => {
+describe('fuel stop record — only a reading entered this session is written', () => {
+    it('never writes the restored departure reading when no tic control was touched', async () => {
         const departure = departWith(MAX_TIC);       // departed full: 36.0 gal
         expect(departure.total).toBe(36);
 
@@ -154,13 +156,14 @@ describe('fuel stop record — requires a reading entered this session', () => {
 
         await recordStop(12);
 
-        expect(rejected()).toBe(true);
-        expect(status()).toMatch(/tic-mark reading/i);
-        // Nothing mutated: neither the gallons nor — critically — the timestamp the
-        // fuel-stop overlay's Continue gate compares against overlayShownAt.
+        // Tic marks are optional: the stop is saved, but tracked fuel is not touched —
+        // neither the gallons nor, critically, the timestamp the fuel-stop overlay's
+        // Continue gate compares against overlayShownAt.
+        expect(rejected()).toBe(false);
+        expect(status()).toMatch(/Tracked fuel not changed/i);
         expect(tank().total).toBe(36);
         expect(tank().stampedAt).toBe(departure.stampedAt);
-        expect(JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]')).toHaveLength(0);
+        expect(JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]')).toHaveLength(1);
     });
 
     it('records the pilot’s own reading, and writes THAT figure to tank state', async () => {
@@ -252,11 +255,13 @@ describe('fuel stop record — requires a reading entered this session', () => {
         drag(d.rightSlider, 6);
         overlay.hide();
 
+        const stamp = tank().stampedAt;
         open();                                        // second session, nothing touched
         await recordStop(12);
 
-        expect(rejected()).toBe(true);
+        expect(rejected()).toBe(false);                // stop saved, reading not used
         expect(tank().total).toBe(36);                 // still the departure figure
+        expect(tank().stampedAt).toBe(stamp);
     });
 
     it('consumes the reading — a second RECORD tap needs its own measurement', async () => {
@@ -295,7 +300,7 @@ describe('fuel stop record — requires a reading entered this session', () => {
         expect(overlay._recording).toBe(false);   // latch cleared, not wedged
     });
 
-    it('still refuses 0/0 after the controls were touched — ticToGallons(0) is not zero', async () => {
+    it('never writes 0/0 after the controls were touched — ticToGallons(0) is not zero', async () => {
         // The reason a computed-gallons check cannot stand in for this guard.
         expect(FuelEngine.ticToGallons(0, overlay._coefficients)).toBeGreaterThan(2);
 
@@ -304,10 +309,12 @@ describe('fuel stop record — requires a reading entered this session', () => {
         drag(d.leftSlider, 0);
         drag(d.rightSlider, 0);
 
+        const stamp = tank().stampedAt;
         await recordStop(12);
 
-        expect(rejected()).toBe(true);
+        expect(rejected()).toBe(false);                // stop saved, 0/0 treated as not entered
         expect(tank().total).toBe(36);                 // 4.5 gal of intercept never written
+        expect(tank().stampedAt).toBe(stamp);
     });
 
     it('still refuses when gallons added is missing, before any tic check', () => {
@@ -349,8 +356,11 @@ describe('structural contract with app.js', () => {
         const recordBody = FUEL_OVERLAY_SRC.slice(
             FUEL_OVERLAY_SRC.indexOf('    _recordFuelStop() {'),
             FUEL_OVERLAY_SRC.indexOf('    _droppedBurnMaxGal() {'));
-        expect(recordBody).toMatch(/!this\._ticsTouchedSinceShow/);
+        // The tic reading is used (FuelTankState.init) only when useTics, which needs
+        // the flag and a non-0/0 reading.
+        expect(recordBody).toMatch(/const useTics = !past && this\._ticsTouchedSinceShow &&/);
         expect(recordBody).toMatch(/this\._leftTic === 0 && this\._rightTic === 0/);
+        expect(recordBody).toMatch(/if \(useTics\) \{[\s\S]*FuelTankState\.init\(/);
 
         const showBody = FUEL_OVERLAY_SRC.slice(
             // show(opts = {}) since the APPLY guard — see fuel-overlay-apply-guard.test.js.
