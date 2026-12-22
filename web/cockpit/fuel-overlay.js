@@ -35,6 +35,10 @@ class FuelOverlay {
     /** A stop record and the history entry written in the same RECORD call (saved
      *  before measurement_id existed) are matched by time, this close. */
     static STOP_MATCH_MS = 5000;
+    /** MEASUREMENT HISTORY ✕: how long DELETE? waits for the confirming tap, and the
+     *  shortest gap after arming that counts as a second tap (not a double tap). */
+    static DELETE_CONFIRM_MS = 4000;
+    static DELETE_DOUBLE_TAP_MS = 400;
 
     constructor(container) {
         this._container = container;
@@ -70,6 +74,8 @@ class FuelOverlay {
         this._requireFreshTics = false;
         // When show() filled in FUEL ADDED's date/time (ms); see PAST_STOP_MS.
         this._addFilledAt = Date.now();
+        // When a MEASUREMENT HISTORY ✕ was last armed (see _wireConfirmDelete).
+        this._delArmedAt = 0;
         this._buildDOM();
     }
 
@@ -957,13 +963,31 @@ class FuelOverlay {
      *  measurement_id, or (a stop recorded before that field) a fuel-stop entry saved
      *  within STOP_MATCH_MS of the record. */
     _isStopAttached(stop, history) {
+        return this._attachedEntry(stop, history) != null;
+    }
+
+    /** The history entry holding a stop record's gallons (fuel_stop_gal), else null.
+     *  See _isStopAttached(). */
+    _attachedEntry(stop, history) {
+        if (!stop || typeof stop !== 'object') return null;
         if (stop.measurement_id != null) {
-            return history.some(h => h && h.id === stop.measurement_id && h.fuel_stop_gal != null);
+            return history.find(h => h && h.id === stop.measurement_id && h.fuel_stop_gal != null) ?? null;
         }
         const t = stop.saved_at ? new Date(stop.saved_at).getTime() : NaN;
-        if (!Number.isFinite(t)) return false;
-        return history.some(h => h && h.fuel_stop_gal != null &&
-            Math.abs((this._entryMs(h) ?? -Infinity) - t) <= FuelOverlay.STOP_MATCH_MS);
+        if (!Number.isFinite(t)) return null;
+        return history.find(h => h && h.fuel_stop_gal != null &&
+            Math.abs((this._entryMs(h) ?? -Infinity) - t) <= FuelOverlay.STOP_MATCH_MS) ?? null;
+    }
+
+    /** When a stop record's fuelling happened, in ms: stop_at, else its date/time
+     *  fields, else saved_at; null when none parses. */
+    _stopRecordMs(stop) {
+        const a = stop?.stop_at ? new Date(stop.stop_at).getTime() : NaN;
+        if (Number.isFinite(a)) return a;
+        const f = this._stopTimeMs(stop?.date, stop?.time);
+        if (f != null) return f;
+        const s = stop?.saved_at ? new Date(stop.saved_at).getTime() : NaN;
+        return Number.isFinite(s) ? s : null;
     }
 
     /** The history entry a past stop at `stopMs` belongs to: the FIRST entry measured
@@ -1064,49 +1088,104 @@ class FuelOverlay {
         if (!body) return;
 
         const history = this._loadHistory();
+        const stops = this._loadStops();
 
-        if (history.length === 0) {
+        // Every fuel stop is its own row, at the time it was fuelled (Dana 2026-12-21:
+        // a stop entered after the fact must show in the list). A tic entry carries a
+        // FUEL STOP tag only when no stop record holds its gallons (stops recorded
+        // before stop records were attached to their entries).
+        const attachedIdx = new Set();
+        const rows = [];
+        stops.forEach((s, stopIdx) => {
+            if (!s || typeof s !== 'object') return;
+            const e = this._attachedEntry(s, history);
+            if (e) attachedIdx.add(history.indexOf(e));
+            rows.push({ kind: 'stop', s, stopIdx, t: this._stopRecordMs(s) ?? -Infinity, order: -1 });
+        });
+        history.forEach((m, origIdx) => {
+            if (!m || typeof m !== 'object') return;
+            rows.push({ kind: 'tic', m, origIdx, t: this._entryMs(m) ?? -Infinity, order: origIdx });
+        });
+
+        if (rows.length === 0) {
             body.innerHTML = '<tr><td colspan="4" class="fo-hist-empty">No measurements recorded yet</td></tr>';
             return;
         }
-
         body.innerHTML = '';
 
-        // Show newest first; map display index → original array index
-        const slice = [...history].map((m, origIdx) => ({ m, origIdx }))
-            .reverse().slice(0, 25);
+        // Newest first. Same time: the later-saved tic entry first, and a tic reading
+        // above the stop it follows.
+        rows.sort((a, b) => (b.t - a.t) || (b.order - a.order));
 
-        slice.forEach(({ m, origIdx }) => {
-            const dt = m.measured_at ? new Date(m.measured_at) : (m.ts ? new Date(m.ts) : null);
-            const dateStr = dt ? this._fmtDate(dt) : '--';
-            const tic = m.total_gal != null ? m.total_gal.toFixed(1) : '--';
-            const ref = this._historyRefField(m);
-            const trk = Number.isFinite(m[ref]) ? m[ref].toFixed(1) : '--';
-
-            const stopGal = Number(m.fuel_stop_gal);
-            const stopTag = (Number.isFinite(stopGal) && stopGal > 0)
-                ? `<div class="fo-hist-stop">FUEL STOP +${stopGal.toFixed(1)} gal</div>` : '';
-
+        rows.slice(0, 25).forEach((r) => {
             const tr = document.createElement('tr');
-            tr.dataset.origIdx = origIdx;
-            if (stopTag) tr.classList.add('fo-hist-row-stop');
-            tr.innerHTML = `
-                <td>${dateStr}${stopTag}</td>
-                <td>${tic}</td>
-                <td>${trk}</td>
-                <td class="fo-hist-actions">
-                    <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
-                    <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
-                </td>`;
-
-            wireTap(tr.querySelector('.fo-hist-del'), () => {
-                this._deleteHistoryEntry(origIdx);
-            });
-            wireTap(tr.querySelector('.fo-hist-edit'), () => {
-                this._editHistoryRow(origIdx, tr);
-            });
-
+            if (r.kind === 'stop') {
+                const gal = Number(r.s.gallons);
+                const dateStr = Number.isFinite(r.t) ? this._fmtDate(new Date(r.t)) : '--';
+                tr.classList.add('fo-hist-row-stop');
+                tr.dataset.stopIdx = r.stopIdx;
+                tr.innerHTML = `
+                    <td>${dateStr}<div class="fo-hist-stop">FUEL STOP +${Number.isFinite(gal) ? gal.toFixed(1) : '--'} gal</div><div class="fo-hist-stop-apt"></div></td>
+                    <td>--</td>
+                    <td>--</td>
+                    <td class="fo-hist-actions">
+                        <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
+                    </td>`;
+                // Airport is pilot-typed: set as text, never as HTML.
+                tr.querySelector('.fo-hist-stop-apt').textContent = r.s.airport || '';
+                this._wireConfirmDelete(tr.querySelector('.fo-hist-del'), () => this._deleteStop(r.stopIdx));
+            } else {
+                const m = r.m;
+                const dateStr = Number.isFinite(r.t) ? this._fmtDate(new Date(r.t)) : '--';
+                const tic = m.total_gal != null ? m.total_gal.toFixed(1) : '--';
+                const ref = this._historyRefField(m);
+                const trk = Number.isFinite(m[ref]) ? m[ref].toFixed(1) : '--';
+                const stopGal = Number(m.fuel_stop_gal);
+                const stopTag = (!attachedIdx.has(r.origIdx) && Number.isFinite(stopGal) && stopGal > 0)
+                    ? `<div class="fo-hist-stop">FUEL STOP +${stopGal.toFixed(1)} gal</div>` : '';
+                tr.dataset.origIdx = r.origIdx;
+                if (stopTag) tr.classList.add('fo-hist-row-stop');
+                tr.innerHTML = `
+                    <td>${dateStr}${stopTag}</td>
+                    <td>${tic}</td>
+                    <td>${trk}</td>
+                    <td class="fo-hist-actions">
+                        <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
+                        <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
+                    </td>`;
+                this._wireConfirmDelete(tr.querySelector('.fo-hist-del'), () => this._deleteHistoryEntry(r.origIdx));
+                wireTap(tr.querySelector('.fo-hist-edit'), () => {
+                    this._editHistoryRow(r.origIdx, tr);
+                });
+            }
             body.appendChild(tr);
+        });
+    }
+
+    /** ✕ deletes only on a second tap: the first turns it into DELETE? for
+     *  DELETE_CONFIRM_MS (Dana 2026-12-21: one tap deleted a tic reading). A second tap
+     *  sooner than DELETE_DOUBLE_TAP_MS after arming is a double tap and is ignored. */
+    _wireConfirmDelete(btn, onDelete) {
+        if (!btn) return;
+        let timer = null;
+        const disarm = () => {
+            clearTimeout(timer); timer = null;
+            btn.textContent = '✕';
+            btn.classList.remove('fo-hist-del-armed');
+            delete btn.dataset.armed;
+        };
+        wireTap(btn, () => {
+            if (btn.dataset.armed === '1') {
+                if (Date.now() - this._delArmedAt < FuelOverlay.DELETE_DOUBLE_TAP_MS) return;
+                disarm();
+                onDelete();
+                return;
+            }
+            btn.dataset.armed = '1';
+            this._delArmedAt = Date.now();
+            btn.textContent = 'DELETE?';
+            btn.classList.add('fo-hist-del-armed');
+            timer = setTimeout(disarm, FuelOverlay.DELETE_CONFIRM_MS);
         });
     }
 
@@ -1114,6 +1193,24 @@ class FuelOverlay {
         const history = this._loadHistory();
         history.splice(origIdx, 1);
         this._saveHistory(history);
+        this._renderHistory();
+        this._renderKFactor();
+    }
+
+    /** Delete one fuel-stop record, and take its gallons off the tic entry it was
+     *  attached to (the stop did not happen, so the K-factor must not count them). */
+    _deleteStop(stopIdx) {
+        const stops = this._loadStops();
+        const s = stops[stopIdx];
+        if (!s) return;
+        const history = this._loadHistory();
+        const e = this._attachedEntry(s, history);
+        if (e) {
+            delete e.fuel_stop_gal;
+            this._saveHistory(history);
+        }
+        stops.splice(stopIdx, 1);
+        localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
         this._renderHistory();
         this._renderKFactor();
     }

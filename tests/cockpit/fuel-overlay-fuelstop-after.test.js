@@ -25,7 +25,7 @@
  *  6. At the pump (stop dated now) with a reading entered this visit: unchanged —
  *     tracked fuel is reset from the tic.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -416,5 +416,143 @@ describe('structural', () => {
         const body = src.slice(src.indexOf('    _recordFuelStop() {'), src.indexOf('    _droppedBurnMaxGal() {'));
         expect(body.match(/FuelTankState\.init\(/g) || []).toHaveLength(1);
         expect(body).toMatch(/useTics/);
+    });
+});
+
+/* ---- 2026-12-21: every fuel stop is its own MEASUREMENT HISTORY row; ✕ confirms ---- */
+
+const rowsText = () => [...overlay._dom.histBody.querySelectorAll('tr')]
+    .map(tr => tr.textContent.replace(/\s+/g, ' ').trim());
+const stopRows = () => [...overlay._dom.histBody.querySelectorAll('tr.fo-hist-row-stop')];
+const tapEl = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+describe('MEASUREMENT HISTORY: each fuel stop has its own row', () => {
+    it('a past stop with no tic after it gets a row at its own date/time (the 12-21 case)', () => {
+        const stopMs = minuteOf(Date.now() - 3 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([
+            histEntry(stopMs - 26 * HOUR, 5.5, 6),
+            histEntry(stopMs + 50 * HOUR, 3.5, 6.5),
+        ]));
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+
+        const rows = stopRows();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +12.9 gal');
+        expect(rows[0].textContent).toMatch(/KLKR/);
+        expect(rows[0].textContent).toMatch(overlay._fmtDate(new Date(stopMs)));
+        const tds = [...rows[0].querySelectorAll('td')].slice(1, 3).map(td => td.textContent);
+        expect(tds).toEqual(['--', '--']);
+        // Sorted by time, newest first: tic (after) · stop · tic (before).
+        const all = rowsText();
+        expect(all).toHaveLength(3);
+        expect(all[1]).toMatch(/FUEL STOP \+12\.9/);
+    });
+
+    it('an attached stop is its own row and the tic row carries no second tag', () => {
+        const stopMs = minuteOf(Date.now() - 2 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(stopMs + MIN, MAX_TIC, MAX_TIC)]));
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+
+        expect(history()[0].fuel_stop_gal).toBe(12.9);               // still attached for the K-factor
+        const all = [...overlay._dom.histBody.querySelectorAll('tr')];
+        expect(all).toHaveLength(2);
+        expect(all[0].classList.contains('fo-hist-row-stop')).toBe(false);   // tic 2:01p, newest
+        expect(all[0].querySelector('.fo-hist-stop')).toBeNull();
+        expect(all[1].classList.contains('fo-hist-row-stop')).toBe(true);    // stop 2:00p
+    });
+
+    it('a stop at the pump without tics shows a row too (it used to show nowhere)', () => {
+        open();
+        recordStop({ gallons: 15, airport: 'KMYL' });
+        expect(stopRows()).toHaveLength(1);
+        expect(stopRows()[0].textContent).toMatch(/KMYL/);
+    });
+
+    it('an old entry tagged fuel_stop_gal with no stop record keeps its tag', () => {
+        const t = Date.now() - 5 * 24 * HOUR;
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(t, 9, 9, { fuel_stop_gal: 19.9 })]));
+        open();
+        const [row] = overlay._dom.histBody.querySelectorAll('tr');
+        expect(row.querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +19.9 gal');
+    });
+
+    it('a stop row has no edit button', () => {
+        open();
+        recordStop({ gallons: 15 });
+        expect(stopRows()[0].querySelector('.fo-hist-edit')).toBeNull();
+        expect(stopRows()[0].querySelector('.fo-hist-del')).not.toBeNull();
+    });
+});
+
+describe('✕ asks before deleting', () => {
+    function armAndConfirm(btn) {
+        tapEl(btn);
+        overlay._delArmedAt -= 1000;                                  // past the double-tap guard
+        tapEl(btn);
+    }
+
+    it('first tap arms (DELETE?), nothing is deleted; it disarms on its own', () => {
+        vi.useFakeTimers();
+        try {
+            localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(Date.now() - HOUR, 9, 9)]));
+            open();
+            const btn = overlay._dom.histBody.querySelector('.fo-hist-del');
+            tapEl(btn);
+            expect(btn.textContent).toBe('DELETE?');
+            expect(btn.classList.contains('fo-hist-del-armed')).toBe(true);
+            expect(history()).toHaveLength(1);
+            vi.advanceTimersByTime(FuelOverlay.DELETE_CONFIRM_MS + 10);
+            expect(btn.textContent).toBe('✕');
+            expect(btn.classList.contains('fo-hist-del-armed')).toBe(false);
+            tapEl(btn);                                               // re-arms, does not delete
+            expect(history()).toHaveLength(1);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('a second tap within the window deletes the tic row', () => {
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([
+            histEntry(Date.now() - 2 * HOUR, 9, 9), histEntry(Date.now() - HOUR, 8, 8)]));
+        open();
+        armAndConfirm(overlay._dom.histBody.querySelector('.fo-hist-del'));   // newest row
+        expect(history()).toHaveLength(1);
+        expect(history()[0].left_tic).toBe(9);
+    });
+
+    it('a double tap (second tap < 400 ms after arming) does not delete', () => {
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(Date.now() - HOUR, 9, 9)]));
+        open();
+        const btn = overlay._dom.histBody.querySelector('.fo-hist-del');
+        tapEl(btn);
+        tapEl(btn);
+        expect(history()).toHaveLength(1);
+        expect(btn.textContent).toBe('DELETE?');
+    });
+
+    it('deleting a stop row removes only the stop, and its gallons from the tic it was attached to', () => {
+        const stopMs = minuteOf(Date.now() - 2 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(stopMs + MIN, MAX_TIC, MAX_TIC)]));
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+        armAndConfirm(stopRows()[0].querySelector('.fo-hist-del'));
+
+        expect(stops()).toHaveLength(0);
+        expect(history()).toHaveLength(1);                            // the tic reading stays
+        expect(history()[0].fuel_stop_gal).toBeUndefined();
+        expect(stopRows()).toHaveLength(0);
+    });
+
+    it('deleting a tic row leaves its stop as its own row', () => {
+        const stopMs = minuteOf(Date.now() - 2 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(stopMs + MIN, MAX_TIC, MAX_TIC)]));
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+        const ticRow = [...overlay._dom.histBody.querySelectorAll('tr')].find(tr => !tr.classList.contains('fo-hist-row-stop'));
+        armAndConfirm(ticRow.querySelector('.fo-hist-del'));
+
+        expect(history()).toHaveLength(0);
+        expect(stops()).toHaveLength(1);
+        expect(stopRows()).toHaveLength(1);
     });
 });

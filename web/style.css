@@ -6339,6 +6339,20 @@ body.fs-overlay-open .radar-loop-controls {
 }
 .fo-hist-btn:active { background: var(--surface-3, #223); }
 .fo-hist-del { color: #f44336 !important; }
+/* First ✕ tap arms it (fuel-overlay.js _wireConfirmDelete); a second tap deletes. */
+.fo-hist-del.fo-hist-del-armed {
+    background: var(--color-danger);
+    color: #fff !important;
+    border-color: var(--color-danger);
+    font-family: var(--font-ui);
+    font-weight: 800;
+}
+.fo-hist-stop-apt {
+    font-family: var(--font-ui);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--text-secondary);
+}
 .fo-hist-save { color: #4caf50 !important; }
 .fo-hist-edit-cell {
     padding: 4px 6px !important;
