@@ -25,6 +25,12 @@ class FuelOverlay {
      *  max(KF_GAP_MIN_GAL, KF_GAP_FRAC × the leg's actual burn) is excluded. */
     static KF_GAP_MIN_GAL = 0.2;
     static KF_GAP_FRAC = 0.02;
+    /** K-factor: a SET / CONFIRM re-entry this soon after the init a tic made, that put
+     *  back the tic's gallons (within KF_REENTRY_SAME_GAL), is not a tracker reset: the
+     *  CONFIRM FUEL STATE box left open over APPLY TIC did exactly that (tablet,
+     *  2026-12-21: re-entries 4–69 s after the tic, within 0.06 gal). */
+    static KF_REENTRY_MS = 5 * 60 * 1000;
+    static KF_REENTRY_SAME_GAL = 0.15;
     /** A fuel stop dated more than this long before FUEL ADDED's date/time were filled
      *  in (show()) was entered after the fact: the tic reading on screen is not what
      *  the tanks held at that stop, so it is never used and tracked fuel is left alone. */
@@ -557,8 +563,15 @@ class FuelOverlay {
      * state predates burned_since_init_gal. `gapBurn` is the comms-gap burn estimated
      * since that init, applied or not (gap_burn_since_init_gal); null when the stored
      * state predates that field.
+     * `staleReason` says why `stale` (null when not): 'flow_lost' (fuel-flow data lost
+     * or stuck with the engine running: flow_lost_at), 'unbooked' (running time not yet
+     * booked as burn: engine.pending_gap_ms > 0), 'age' (no sample for
+     * FuelTankState.STALE_MS, nothing else wrong) or 'other' (e.g. no valid tank).
+     * `engineState` is the engine model's state ('off' | 'running' | 'unknown'), null
+     * when the stored state has no engine model.
      * @returns {{gal: number, stale: boolean, since: (string|null), droppedApplied: number,
-     *            flowBurn: (number|null), gapBurn: (number|null)}|null}
+     *            flowBurn: (number|null), gapBurn: (number|null),
+     *            staleReason: (string|null), engineState: (string|null)}|null}
      */
     _trackedTotal() {
         try {
@@ -577,7 +590,18 @@ class FuelOverlay {
                 ? Math.max(0, burned - droppedApplied) : null;
             const g = st.gap_burn_since_init_gal;
             const gapBurn = (typeof g === 'number' && Number.isFinite(g)) ? Math.max(0, g) : null;
-            return { gal, stale, since, droppedApplied, flowBurn, gapBurn };
+            const engineState = (st.engine && typeof st.engine.state === 'string') ? st.engine.state : null;
+            let staleReason = null;
+            if (stale) {
+                const lastMs = st.last_sample_at ? new Date(st.last_sample_at).getTime() : NaN;
+                const staleMs = Number.isFinite(FuelTankState.STALE_MS) ? FuelTankState.STALE_MS : 45 * 60 * 1000;
+                if (st.flow_lost_at) staleReason = 'flow_lost';
+                else if (st.engine && Number(st.engine.pending_gap_ms) > 0) staleReason = 'unbooked';
+                else if (st.requires_confirm && (st.active_tank === 'L' || st.active_tank === 'R') &&
+                    Number.isFinite(lastMs) && Date.now() - lastMs > staleMs) staleReason = 'age';
+                else staleReason = 'other';
+            }
+            return { gal, stale, since, droppedApplied, flowBurn, gapBurn, staleReason, engineState };
         } catch (_) { return null; }
     }
 
@@ -739,6 +763,8 @@ class FuelOverlay {
      * For the K-factor (all read with tracked_gal, before the re-init):
      *   tracked_since  — FuelTankState.initialized_at that tracked_gal counts from
      *   tracked_stale  — tracked_gal was unconfirmed (needsConfirmation())
+     *   tracked_stale_reason — why (see _trackedTotal staleReason), null when not stale
+     *   tracked_engine_state — the engine model's state then ('off' | 'running' | 'unknown')
      *   dropped_applied_since_init_gal — applied dropped-burn gallons inside tracked_gal
      *   flow_burn_since_init_gal — fuel-flow burn since tracked_since
      *                    (burned_since_init_gal − dropped_applied_since_init_gal;
@@ -757,6 +783,8 @@ class FuelOverlay {
         m.tracked_gal = tracked ? tracked.gal : null;
         m.tracked_since = tracked ? tracked.since : null;
         m.tracked_stale = tracked ? tracked.stale : null;
+        m.tracked_stale_reason = tracked ? tracked.staleReason : null;
+        m.tracked_engine_state = tracked ? tracked.engineState : null;
         m.dropped_applied_since_init_gal = tracked ? tracked.droppedApplied : 0;
         m.flow_burn_since_init_gal = tracked ? tracked.flowBurn : null;
         m.gap_burn_since_init_gal = tracked ? tracked.gapBurn : null;
@@ -1397,8 +1425,16 @@ class FuelOverlay {
      *                record with no matching history entry) lies between them
      *   unusable   — a figure is missing / not finite (incl. nothing tracked)
      *   reset      — next.tracked_since is not the init prev created (prev.tank_init_at):
-     *                the tracker was SET / CONFIRMed in between
-     *   unconfirmed — next's tracked figure was stale (next.tracked_stale)
+     *                the tracker was SET / CONFIRMed in between. Not a reset when that
+     *                re-entry came within KF_REENTRY_MS of prev's init and put back
+     *                prev's gallons (next.ref + flow burn + dropped applied within
+     *                KF_REENTRY_SAME_GAL of prev.total_gal; needs the flow burn)
+     *   unconfirmed — next's tracked figure was stale (next.tracked_stale) for a reason
+     *                that loses burn: fuel-flow data lost or stuck, running time not yet
+     *                booked, an invalid tank, or no sample for STALE_MS without the
+     *                engine seen off. Stale by age alone with the engine off is counted.
+     *                Stale records saved before tracked_stale_reason existed are counted
+     *                only when they carry a comms-gap figure (the gap rule then applies)
      *   unusable   — actual or tracked used is not positive (e.g. the tic rose with no
      *                fuel stop recorded)
      *   gap        — next.gap_burn_since_init_gal (comms-gap burn estimated since the
@@ -1446,6 +1482,9 @@ class FuelOverlay {
                 hasInit: 'tank_init_at' in m,
                 initAt: m.tank_init_at ?? null,
                 stale: m.tracked_stale === true,
+                hasReason: 'tracked_stale_reason' in m,
+                staleReason: m.tracked_stale_reason ?? null,
+                engineState: m.tracked_engine_state ?? null,
                 dropped: Number.isFinite(dropped) && dropped > 0 ? dropped : 0,
                 flowBurn: Number.isFinite(flow) ? flow : null,
                 gapBurn: Number.isFinite(gap) ? gap : null,
@@ -1482,8 +1521,14 @@ class FuelOverlay {
             if (!Number.isFinite(prev.tic) || !Number.isFinite(next.tic) || !Number.isFinite(next.ref)) {
                 excluded.unusable++; continue;
             }
-            if (prev.initAt == null || next.since !== prev.initAt) { excluded.reset++; continue; }
-            if (next.stale) { excluded.unconfirmed++; continue; }
+            if (prev.initAt == null || (next.since !== prev.initAt && !this._kfSameReentry(prev, next))) {
+                excluded.reset++; continue;
+            }
+            if (next.stale && !(next.hasReason
+                ? (next.staleReason === 'age' && next.engineState === 'off')
+                : next.gapBurn != null)) {
+                excluded.unconfirmed++; continue;
+            }
             const a = prev.tic - (next.tic - next.stopGal);
             const t = next.flowBurn != null ? next.flowBurn : prev.tic - next.ref - next.dropped;
             if (!(a > 0) || !(t > 0)) { excluded.unusable++; continue; }
@@ -1514,6 +1559,27 @@ class FuelOverlay {
             pairs++;
         }
         return { actual, tracked, pairs, excluded };
+    }
+
+    /**
+     * True when next's init (tracked_since) is a SET / CONFIRM re-entry made within
+     * KF_REENTRY_MS after prev's init (tank_init_at) that put back prev's gallons: the
+     * gallons entered, rebuilt as next.ref + flow burn + dropped applied since that
+     * re-entry, are within KF_REENTRY_SAME_GAL of prev.total_gal. Needs the flow burn.
+     * Burn between prev's init and the re-entry is then not in the leg's tracked
+     * figure; inside KF_REENTRY_MS (on the ground, box still open) it is within the
+     * same tolerance.
+     */
+    _kfSameReentry(prev, next) {
+        const toMs = (v) => (v == null || v === '') ? NaN : new Date(v).getTime();
+        const initMs = toMs(prev.initAt);
+        const sinceMs = toMs(next.since);
+        if (!Number.isFinite(initMs) || !Number.isFinite(sinceMs)) return false;
+        const dt = sinceMs - initMs;
+        if (!(dt > 0) || dt > FuelOverlay.KF_REENTRY_MS) return false;
+        if (next.flowBurn == null || !Number.isFinite(next.ref) || !Number.isFinite(prev.tic)) return false;
+        const entered = next.ref + next.flowBurn + next.dropped;
+        return Math.abs(entered - prev.tic) <= FuelOverlay.KF_REENTRY_SAME_GAL + 1e-9;
     }
 
     /** "N legs excluded: …" for the K-factor panel, or '' when none were. */
