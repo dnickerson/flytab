@@ -478,10 +478,10 @@ describe('MEASUREMENT HISTORY: each fuel stop has its own row', () => {
         expect(row.querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +19.9 gal');
     });
 
-    it('a stop row has no edit button', () => {
+    it('a stop row has edit and delete buttons', () => {
         open();
         recordStop({ gallons: 15 });
-        expect(stopRows()[0].querySelector('.fo-hist-edit')).toBeNull();
+        expect(stopRows()[0].querySelector('.fo-hist-edit')).not.toBeNull();
         expect(stopRows()[0].querySelector('.fo-hist-del')).not.toBeNull();
     });
 });
@@ -554,5 +554,190 @@ describe('✕ asks before deleting', () => {
         expect(history()).toHaveLength(0);
         expect(stops()).toHaveLength(1);
         expect(stopRows()).toHaveLength(1);
+    });
+});
+
+/* ---- 2026-12-21: a fuel stop is editable in full (airport, date, time, gallons, price) ---- */
+
+describe('editing a fuel stop row', () => {
+    /** Open the stop row's editor; returns its inputs. */
+    function editStop(row = stopRows()[0]) {
+        tapEl(row.querySelector('.fo-hist-edit'));
+        const q = (c) => row.querySelector(c);
+        return { row, apt: q('.fo-stop-edit-apt'), date: q('.fo-stop-edit-date'), time: q('.fo-stop-edit-time'),
+            gal: q('.fo-stop-edit-gal'), price: q('.fo-stop-edit-price'), err: q('.fo-stop-edit-err'),
+            save: () => tapEl(q('.fo-hist-save')), cancel: () => tapEl(q('.fo-hist-cancel')) };
+    }
+
+    it('opens prefilled with every field', () => {
+        const stopMs = minuteOf(Date.now() - 3 * 24 * HOUR);
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs, price: 5.85 });
+        const e = editStop();
+        const f = localFields(stopMs);
+        expect([e.apt.value, e.date.value, e.time.value, e.gal.value, e.price.value])
+            .toEqual(['KLKR', f.date, f.time, '12.9', '5.85']);
+    });
+
+    it('saves a new date and time: record, stop_at and the row move; tracked fuel untouched', () => {
+        const before = currentlyMeasured(3.5, 6.5);
+        const stopMs = minuteOf(Date.now() - 3 * 24 * HOUR);
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+        const newMs = stopMs - 24 * HOUR + 30 * MIN;
+        const f = localFields(newMs);
+        const e = editStop();
+        e.date.value = f.date; e.time.value = f.time;
+        e.save();
+
+        const s = stops();
+        expect(s).toHaveLength(1);
+        expect(s[0]).toMatchObject({ airport: 'KLKR', date: f.date, time: f.time, gallons: 12.9 });
+        expect(new Date(s[0].stop_at).getTime()).toBe(newMs);
+        expect(stopRows()[0].textContent).toMatch(overlay._fmtDate(new Date(newMs)));
+        expect(tank()).toEqual(before.tank);
+        expect(Settings.fuelMeasurement).toEqual(before.measurement);
+    });
+
+    it('saves airport, gallons and price', () => {
+        open();
+        recordStop({ gallons: 12.9, whenMs: Date.now() - 5 * HOUR });
+        const e = editStop();
+        e.apt.value = ' kafp '; e.gal.value = '13.4'; e.price.value = '6.10';
+        e.save();
+        expect(stops()[0]).toMatchObject({ airport: 'KAFP', gallons: 13.4, price_per_gallon: 6.1 });
+        expect(stopRows()[0].querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +13.4 gal');
+    });
+
+    it('an empty price clears it', () => {
+        open();
+        recordStop({ gallons: 12.9, whenMs: Date.now() - 5 * HOUR, price: 5 });
+        const e = editStop();
+        e.price.value = '';
+        e.save();
+        expect(stops()[0].price_per_gallon).toBeNull();
+    });
+
+    it('new gallons follow onto the tic reading it is attached to', () => {
+        const stopMs = minuteOf(Date.now() - 2 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(stopMs + MIN, MAX_TIC, MAX_TIC)]));
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+        const e = editStop();
+        e.gal.value = '14';
+        e.save();
+        expect(history()[0].fuel_stop_gal).toBe(14);
+        expect(stops()[0].measurement_id).toBe(history()[0].id);
+    });
+
+    it('a new time re-attaches: to the tic after the new time, and off the old one', () => {
+        const stopMs = minuteOf(Date.now() - 4 * 24 * HOUR);
+        const later = stopMs + 24 * HOUR;
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([
+            histEntry(stopMs + 10 * MIN, 9, 9), histEntry(later + 10 * MIN, 8, 8)]));
+        open();
+        recordStop({ gallons: 12, whenMs: stopMs });
+        expect(history()[0].fuel_stop_gal).toBe(12);
+
+        const f = localFields(later);
+        const e = editStop();
+        e.date.value = f.date; e.time.value = f.time;
+        e.save();
+        expect(history()[0].fuel_stop_gal).toBeUndefined();
+        expect(history()[1].fuel_stop_gal).toBe(12);
+        expect(stops()[0].measurement_id).toBe(history()[1].id);
+    });
+
+    it('a time with no tic within 2 h after it leaves the stop unattached', () => {
+        const stopMs = minuteOf(Date.now() - 4 * 24 * HOUR);
+        localStorage.setItem('flypi_fuel_history', JSON.stringify([histEntry(stopMs + 10 * MIN, 9, 9)]));
+        open();
+        recordStop({ gallons: 12, whenMs: stopMs });
+        const f = localFields(stopMs + 20 * MIN);                    // now after the tic
+        const e = editStop();
+        e.time.value = f.time; e.date.value = f.date;
+        e.save();
+        expect(history()[0].fuel_stop_gal).toBeUndefined();
+        expect(stops()[0].measurement_id).toBeNull();
+    });
+
+    it('a stop recorded at the pump with a tic stays on that reading when only gallons change', () => {
+        currentlyMeasured(MAX_TIC, MAX_TIC);
+        const d = open();
+        drag(d.leftSlider, 6); drag(d.rightSlider, 6);
+        recordStop({ gallons: 12 });
+        const afterRecord = tank();
+        const e = editStop();
+        e.gal.value = '12.5';
+        e.save();
+        expect(history()).toHaveLength(1);
+        expect(history()[0].fuel_stop_gal).toBe(12.5);
+        expect(stops()[0].measurement_id).toBe(history()[0].id);
+        expect(tank()).toEqual(afterRecord);                          // an edit never resets tracked fuel
+    });
+
+    it('refuses bad input and saves nothing', () => {
+        const stopMs = minuteOf(Date.now() - 3 * 24 * HOUR);
+        open();
+        recordStop({ gallons: 12.9, whenMs: stopMs });
+        const saved = JSON.stringify(stops());
+        for (const [field, val, re] of [
+            ['gal', '0', /gallons/i], ['gal', '', /gallons/i], ['gal', '150', /gallons/i],
+            ['date', '', /date and time/i], ['time', '', /date and time/i],
+            ['price', '-2', /price/i],
+        ]) {
+            open();
+            const e = editStop();
+            e[field].value = val;
+            e.save();
+            expect(e.err.textContent).toMatch(re);
+            expect(JSON.stringify(stops())).toBe(saved);
+        }
+    });
+
+    it('refuses a date/time in the future', () => {
+        open();
+        recordStop({ gallons: 12.9, whenMs: Date.now() - 5 * HOUR });
+        const f = localFields(Date.now() + 2 * 24 * HOUR);
+        const e = editStop();
+        e.date.value = f.date; e.time.value = f.time;
+        e.save();
+        expect(e.err.textContent).toMatch(/future/i);
+    });
+
+    it('refuses an edit that makes it the same as another recorded stop', () => {
+        const a = minuteOf(Date.now() - 3 * 24 * HOUR), b = a - 24 * HOUR;
+        open();
+        recordStop({ gallons: 12.9, whenMs: a });
+        open();
+        recordStop({ gallons: 12.9, whenMs: b });
+        const fa = localFields(a);
+        const row = stopRows().find(r => r.textContent.includes(overlay._fmtDate(new Date(b))));
+        const e = editStop(row);
+        e.date.value = fa.date; e.time.value = fa.time;
+        e.save();
+        expect(e.err.textContent).toMatch(/already recorded/i);
+        expect(stops()).toHaveLength(2);
+    });
+
+    it('cancel changes nothing', () => {
+        open();
+        recordStop({ gallons: 12.9, whenMs: Date.now() - 5 * HOUR });
+        const saved = JSON.stringify(stops());
+        const e = editStop();
+        e.gal.value = '20';
+        e.cancel();
+        expect(JSON.stringify(stops())).toBe(saved);
+        expect(stopRows()[0].querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +12.9 gal');
+    });
+
+    it('an airport with markup is kept as text', () => {
+        open();
+        recordStop({ gallons: 12.9, whenMs: Date.now() - 5 * HOUR });
+        const e = editStop();
+        e.apt.value = '<b>x';
+        e.save();
+        expect(stopRows()[0].querySelector('b')).toBeNull();
+        expect(stopRows()[0].querySelector('.fo-hist-stop-apt').textContent).toBe('<B>X');
     });
 });

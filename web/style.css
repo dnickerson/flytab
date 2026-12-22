@@ -6347,6 +6347,34 @@ body.fs-overlay-open .radar-loop-controls {
     font-family: var(--font-ui);
     font-weight: 800;
 }
+/* Fuel-stop row editor (fuel-overlay.js _editStopRow). */
+.fo-stop-edit-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+}
+.fo-stop-edit-label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    color: var(--text-label);
+}
+.fo-stop-edit-input {
+    min-height: var(--touch-min, 56px);
+    padding: 0 10px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    font-family: var(--font-instrument);
+    font-size: var(--text-sm);
+    font-weight: 900;
+    min-width: 0;
+}
+.fo-stop-edit-apt { text-transform: uppercase; }
 .fo-hist-stop-apt {
     font-family: var(--font-ui);
     font-size: var(--text-sm);

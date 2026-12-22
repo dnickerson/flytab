@@ -970,7 +970,10 @@ class FuelOverlay {
      *  See _isStopAttached(). */
     _attachedEntry(stop, history) {
         if (!stop || typeof stop !== 'object') return null;
-        if (stop.measurement_id != null) {
+        // Records saved since v13.75 always carry measurement_id; null means not
+        // attached. Only an older record (no such key) is matched by its save time.
+        if ('measurement_id' in stop) {
+            if (stop.measurement_id == null) return null;
             return history.find(h => h && h.id === stop.measurement_id && h.fuel_stop_gal != null) ?? null;
         }
         const t = stop.saved_at ? new Date(stop.saved_at).getTime() : NaN;
@@ -1129,11 +1132,13 @@ class FuelOverlay {
                     <td>--</td>
                     <td>--</td>
                     <td class="fo-hist-actions">
+                        <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
                         <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
                     </td>`;
                 // Airport is pilot-typed: set as text, never as HTML.
                 tr.querySelector('.fo-hist-stop-apt').textContent = r.s.airport || '';
                 this._wireConfirmDelete(tr.querySelector('.fo-hist-del'), () => this._deleteStop(r.stopIdx));
+                wireTap(tr.querySelector('.fo-hist-edit'), () => this._editStopRow(r.stopIdx, tr));
             } else {
                 const m = r.m;
                 const dateStr = Number.isFinite(r.t) ? this._fmtDate(new Date(r.t)) : '--';
@@ -1213,6 +1218,102 @@ class FuelOverlay {
         localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
         this._renderHistory();
         this._renderKFactor();
+    }
+
+    /** Edit a fuel-stop row in place: airport, date, time, gallons, price
+     *  (Dana 2026-12-21). Saving goes through _saveStopEdit(). */
+    _editStopRow(stopIdx, tr) {
+        const s = this._loadStops()[stopIdx];
+        if (!s) return;
+        tr.innerHTML = `
+            <td colspan="3" class="fo-hist-edit-cell">
+                <div class="fo-stop-edit-grid">
+                    <label class="fo-stop-edit-label">AIRPORT
+                        <input type="text" class="fo-stop-edit-input fo-stop-edit-apt" maxlength="10"
+                               autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+                    <label class="fo-stop-edit-label">DATE
+                        <input type="date" class="fo-stop-edit-input fo-stop-edit-date"></label>
+                    <label class="fo-stop-edit-label">TIME
+                        <input type="time" class="fo-stop-edit-input fo-stop-edit-time"></label>
+                    <label class="fo-stop-edit-label">GAL ADDED
+                        <input type="number" class="fo-stop-edit-input fo-stop-edit-gal" min="0" max="100" step="0.1"></label>
+                    <label class="fo-stop-edit-label">$/GAL
+                        <input type="number" class="fo-stop-edit-input fo-stop-edit-price" min="0" max="20" step="0.01"></label>
+                </div>
+                <div class="fo-add-status fo-stop-edit-err"></div>
+            </td>
+            <td class="fo-hist-actions">
+                <button class="fo-hist-btn fo-hist-save" title="Save">✔</button>
+                <button class="fo-hist-btn fo-hist-cancel" title="Cancel">✕</button>
+            </td>`;
+        const q = (c) => tr.querySelector(c);
+        // Values set as properties, never as HTML (the airport is pilot-typed).
+        q('.fo-stop-edit-apt').value = s.airport || '';
+        q('.fo-stop-edit-date').value = s.date || '';
+        q('.fo-stop-edit-time').value = (s.time || '').slice(0, 5);
+        q('.fo-stop-edit-gal').value = Number.isFinite(Number(s.gallons)) ? String(s.gallons) : '';
+        q('.fo-stop-edit-price').value = s.price_per_gallon != null ? String(s.price_per_gallon) : '';
+        wireTap(q('.fo-hist-save'), () => {
+            const err = this._saveStopEdit(stopIdx, {
+                airport: q('.fo-stop-edit-apt').value, date: q('.fo-stop-edit-date').value,
+                time: q('.fo-stop-edit-time').value, gal: q('.fo-stop-edit-gal').value,
+                price: q('.fo-stop-edit-price').value,
+            });
+            if (err) { this._setStatus(q('.fo-stop-edit-err'), err, 'error'); return; }
+            this._renderHistory();
+            this._renderKFactor();
+        });
+        wireTap(q('.fo-hist-cancel'), () => this._renderHistory());
+    }
+
+    /**
+     * Save an edited fuel stop. Returns an error message (nothing saved) or null.
+     * Never touches tracked fuel or the last measurement. The stop is taken off the
+     * tic entry it was attached to and attached again by the same rule as a stop
+     * recorded after the fact (_pastStopTarget at the new date/time), so the
+     * K-factor follows a changed time or gallons.
+     */
+    _saveStopEdit(stopIdx, v) {
+        const gallons = parseFloat(v.gal);
+        if (!(gallons > 0) || gallons > 100) return 'Enter gallons added (0.1 to 100)';
+        const time = (v.time || '').slice(0, 5);
+        const stopMs = this._stopTimeMs(v.date, time);
+        if (stopMs == null) return 'Enter a date and time';
+        if (stopMs > Date.now() + 5 * 60 * 1000) return 'That date and time is in the future';
+        let price = null;
+        if (String(v.price ?? '').trim() !== '') {
+            price = parseFloat(v.price);
+            if (!(price >= 0) || price > 20) return 'Enter a price per gallon (0 to 20), or leave it empty';
+            if (price === 0) price = null;
+        }
+        const airport = String(v.airport || '').trim().toUpperCase().slice(0, 10);
+
+        const stops = this._loadStops();
+        const s = stops[stopIdx];
+        if (!s) return 'This fuel stop no longer exists';
+        if (stops.some((o, i) => i !== stopIdx && o && typeof o === 'object' &&
+                (o.airport || '') === airport && o.date === v.date && o.time === time &&
+                Number(o.gallons) === gallons)) {
+            return 'This fuel stop is already recorded';
+        }
+
+        const history = this._loadHistory();
+        const old = this._attachedEntry(s, history);
+        if (old) delete old.fuel_stop_gal;
+        const target = this._pastStopTarget(history, stopMs);
+        if (target) {
+            if (target.id == null) target.id = `fm-${this._entryMs(target)}`;
+            target.fuel_stop_gal = gallons;
+        }
+        stops[stopIdx] = {
+            ...s, airport, date: v.date, time, gallons, price_per_gallon: price,
+            stop_at: new Date(stopMs).toISOString(),
+            measurement_id: target ? target.id : null,
+            edited_at: new Date().toISOString(),
+        };
+        if (old || target) this._saveHistory(history);
+        localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
+        return null;
     }
 
     _editHistoryRow(origIdx, tr) {
