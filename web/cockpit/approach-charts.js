@@ -1089,13 +1089,12 @@ class ApproachCharts {
      */
     static matchPlateToProc(chartName, procs) {
         const c = String(chartName || '').toUpperCase();
-        // First letter(s) of the CIFP name for each chart type, in order of preference.
+        // First letter of the CIFP name for each chart type. Kept strict: KLNS has a
+        // VOR and a VOR/DME plate to runway 08, and only the VOR/DME (D08) is coded.
         const TYPES = [
-            [/^RNAV \(RNP\)/, 'H'], [/^(RNAV \(GPS\)|GPS\b)/, 'RP'],
-            [/^ILS\b/, 'IL'],                       // LOC coding only when the ILS isn't coded
-            [/^LOC\b.*\bBC\b/, 'B'], [/^LOC\b/, 'L'],
-            [/^LDA\b/, 'X'], [/^SDF\b/, 'U'], [/^GLS\b/, 'J'],
-            [/^VOR\b/, 'VSD'], [/^NDB\b/, 'NQ'], [/^TACAN\b/, 'T'],
+            [/^RNAV \(RNP\)/, 'H'], [/^RNAV \(GPS\)/, 'R'], [/^GPS\b/, 'P'], [/^ILS\b/, 'I'],
+            [/^LOC\b.*\bBC\b/, 'B'], [/^LOC\b/, 'L'], [/^LDA\b/, 'X'], [/^SDF\b/, 'U'], [/^GLS\b/, 'J'],
+            [/^VOR\/DME\b/, 'D'], [/^VOR\b/, 'VS'], [/^NDB\/DME\b/, 'Q'], [/^NDB\b/, 'N'], [/^TACAN\b/, 'T'],
         ];
         const types = TYPES.find(([re]) => re.test(c))?.[1];
         const rwy = c.match(/\bRWY\s*(\d{1,2})([LRC]?)(?![\dLRC/])/);
@@ -1103,11 +1102,11 @@ class ApproachCharts {
         const suffix = c.slice(0, rwy.index).match(/\b([S-Z])\b/)?.[1] || '';
         // CIFP: R28, R28L, R28-Y, R28LY
         const tail = rwy[1].padStart(2, '0') + rwy[2] + (suffix && !rwy[2] ? '-' : '') + suffix;
-        for (const t of types) {
-            const p = procs.find((x) => x.proc_type === 'APPROACH' && x.proc_name.toUpperCase() === t + tail);
-            if (p) return p;
-        }
-        return null;
+        const hits = procs.filter((p) => {
+            const n = p.proc_name.toUpperCase();
+            return p.proc_type === 'APPROACH' && types.includes(n[0]) && n.slice(1) === tail;
+        });
+        return hits.length === 1 ? hits[0] : null;  // two codings (V34 and S34 at KOQU): the pilot picks
     }
 
     /**
@@ -1252,7 +1251,7 @@ class ApproachCharts {
         const el = document.createElement('div');
         el.className = 'cifp-proc-picker';
         let html = `<div class="cifp-proc-header">
-            <span>${proc.proc_name} — SELECT IAF</span>
+            <span>${proc.proc_name} — SELECT START FIX</span>
             <button class="btn-close cifp-proc-close">\u2715</button>
         </div><div class="cifp-proc-list">`;
         for (const t of proc.transitions) {

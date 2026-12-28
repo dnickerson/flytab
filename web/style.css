@@ -4539,10 +4539,10 @@ body {
 .cifp-proc-item {
     padding: 14px 16px;
     border-bottom: 1px solid var(--border);
-    font: 400 14px var(--font-instrument);
+    font: 700 14px var(--font-instrument);
     color: var(--text-primary);
     cursor: pointer;
-    min-height: 44px;
+    min-height: var(--touch-min, 56px);
     display: flex;
     align-items: center;
     touch-action: manipulation;

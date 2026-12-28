@@ -95,10 +95,17 @@ describe('matchPlateToProc', () => {
         ['RNAV (GPS) Y RWY 28L', 'R28LY', ['I28L', 'R28RY', 'R28LZ', 'R28LY']],
         ['RNAV (RNP) Z RWY 28', 'H28-Z', ['R28-Z', 'H28-Z']],
         ['ILS Z OR LOC RWY 22R', 'I22RZ', ['I22L', 'L22R', 'I22RZ']],
-        ['ILS OR LOC RWY 10', 'L10', ['L10', 'R10']],                      // only the LOC is coded
+        ['ILS OR LOC RWY 10', null, ['L10', 'R10']],
         ['LOC RWY 10', 'L10', ['I10', 'L10']],
         ['LOC BC RWY 30', 'B30', ['I30', 'L30', 'B30']],
         ['VOR RWY 18', 'S18', ['I18', 'R18', 'S18']],
+        ['VOR OR TACAN RWY 36', 'S36', ['S36', 'R36']],
+        ['VOR/DME RWY 08', 'D08', ['D08', 'I08', 'L08', 'R08']],
+        ['VOR RWY 08', null, ['D08', 'I08', 'L08', 'R08']],                // KLNS: a different plate
+        ['VOR RWY 34', null, ['S34', 'V34']],                              // KOQU: ambiguous
+        ['GPS RWY 15', 'P15', ['P15', 'R15']],
+        ['ILS RWY 09R (CAT II - III)', 'I09R', ['I09L', 'I09R', 'L09R']],
+        ['RNAV (GPS) PRM Y RWY 10', 'R10-Y', ['H10-Z', 'I10', 'R10-Y']],
         ['RNAV (GPS) RWY 28', null, ['I28', 'L28']],
         ['RNAV (GPS) RWY 28', null, ['R28L', 'R28R', 'R28-Y']],            // another runway or variant
         ['RNAV (GPS)-A', null, ['I28', 'R28']],
