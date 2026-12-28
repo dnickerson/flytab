@@ -1079,6 +1079,53 @@ class ApproachCharts {
         return this._loadProcedure(icao, procName, transition || '');
     }
 
+    /**
+     * The CIFP procedure a plate shows, or null (the caller then shows the full
+     * picker). Type, runway and Y/Z suffix must all agree: matching on the runway
+     * alone loaded the ILS from an RNAV plate (KBEH RNAV (GPS) RWY 28, 2026-12-28).
+     *
+     * @param {string} chartName  FAA chart name, e.g. 'RNAV (GPS) Y RWY 28L'
+     * @param {Array}  procs      [{ proc_name, proc_type, transitions }]
+     */
+    static matchPlateToProc(chartName, procs) {
+        const c = String(chartName || '').toUpperCase();
+        // First letter(s) of the CIFP name for each chart type, in order of preference.
+        const TYPES = [
+            [/^RNAV \(RNP\)/, 'H'], [/^(RNAV \(GPS\)|GPS\b)/, 'RP'],
+            [/^ILS\b/, 'IL'],                       // LOC coding only when the ILS isn't coded
+            [/^LOC\b.*\bBC\b/, 'B'], [/^LOC\b/, 'L'],
+            [/^LDA\b/, 'X'], [/^SDF\b/, 'U'], [/^GLS\b/, 'J'],
+            [/^VOR\b/, 'VSD'], [/^NDB\b/, 'NQ'], [/^TACAN\b/, 'T'],
+        ];
+        const types = TYPES.find(([re]) => re.test(c))?.[1];
+        const rwy = c.match(/\bRWY\s*(\d{1,2})([LRC]?)(?![\dLRC/])/);
+        if (!types || !rwy) return null;            // copter, visual, circling-only (VOR-A)
+        const suffix = c.slice(0, rwy.index).match(/\b([S-Z])\b/)?.[1] || '';
+        // CIFP: R28, R28L, R28-Y, R28LY
+        const tail = rwy[1].padStart(2, '0') + rwy[2] + (suffix && !rwy[2] ? '-' : '') + suffix;
+        for (const t of types) {
+            const p = procs.find((x) => x.proc_type === 'APPROACH' && x.proc_name.toUpperCase() === t + tail);
+            if (p) return p;
+        }
+        return null;
+    }
+
+    /**
+     * The fix where an RNAV (GPS) approach's transitions join the final course
+     * (KBEH RNAV 28: GIDPE), for when ATC clears the aircraft direct to it; null
+     * when it is already offered as a transition. RNAV (GPS) only: on an ILS/LOC
+     * this can be a database-only fix (CFxxx) that is not on the plate. Not called
+     * "IF" on screen: the bundle does not carry the fix's charted role.
+     */
+    static directEntryFix(proc, steps) {
+        if (!/^[RP]\d/.test(proc?.proc_name || '') || !Array.isArray(steps)) return null;
+        const id = (s) => (s?.fix_id || '').trim();
+        const first = id(steps.find((s) => s.transition === ''));
+        if (!first || /^RW\d/.test(first) || proc.transitions.includes(first)) return null;
+        const joins = proc.transitions.some((t) => id(steps.filter((s) => s.transition === t).pop()) === first);
+        return joins ? first : null;
+    }
+
     async _loadCurrentPlateProc(plate) {
         const icao = plate.icao;
         try {
@@ -1104,33 +1151,14 @@ class ApproachCharts {
                 return;
             }
 
-            // Try to match the current plate to a specific procedure.
-            // pdf_name like "05853R6.PDF" → proc_name "R06" or "R6"
-            // chart_name like "RNAV (GPS) RWY 06" → extract "R06"
-            const pdfName = (plate.pdf_name || plate.filename || '').replace(/\.\w+$/, '').toUpperCase();
-            const chartName = (plate.name || plate.chart_name || '').toUpperCase();
+            // The procedure loaded must be the one on the plate: no exact match -> full picker.
+            const matched = ApproachCharts.matchPlateToProc(plate.name || plate.chart_name, procs);
+            const direct = matched
+                ? ApproachCharts.directEntryFix(matched, airportCifp.details?.[matched.proc_name]) : null;
 
-            let matched = null;
-            for (const p of procs) {
-                const pn = p.proc_name.toUpperCase();
-                // Direct match: pdf stem ends with proc name (e.g. "05853R6" contains "R6")
-                if (pdfName.endsWith(pn)) { matched = p; break; }
-                // Runway match: chart "RNAV (GPS) RWY 06" → "R06", proc "R06"
-                const rwyMatch = chartName.match(/RWY\s*(\d+[LRCG]?)/);
-                if (rwyMatch) {
-                    const rwy = 'R' + rwyMatch[1];
-                    if (pn === rwy) { matched = p; break; }
-                }
-                // ILS match: "ILS OR LOC RWY 06" → "I06" or "IL6"
-                if (/^I/.test(pn) && rwyMatch) {
-                    const rwyNum = rwyMatch[1];
-                    if (pn.endsWith(rwyNum)) { matched = p; break; }
-                }
-            }
-
-            if (matched && matched.transitions.length > 1) {
+            if (matched && (matched.transitions.length > 1 || direct)) {
                 // Jump straight to IAF/transition picker
-                this._renderIafPicker(icao, matched);
+                this._renderIafPicker(icao, matched, direct);
             } else if (matched) {
                 // Single or no transition — load directly
                 this._loadProcedure(icao, matched.proc_name, matched.transitions[0] || '');
@@ -1219,7 +1247,7 @@ class ApproachCharts {
         this._container.appendChild(el);
     }
 
-    _renderIafPicker(icao, proc) {
+    _renderIafPicker(icao, proc, directFix = null) {
         if (this._procPickerEl) this._procPickerEl.remove();
         const el = document.createElement('div');
         el.className = 'cifp-proc-picker';
@@ -1230,6 +1258,8 @@ class ApproachCharts {
         for (const t of proc.transitions) {
             html += `<div class="cifp-proc-item" data-trans="${t}">${t}</div>`;
         }
+        // '' = no transition: the route starts at the fix itself.
+        if (directFix) html += `<div class="cifp-proc-item" data-trans="">Direct to ${directFix} \u2014 only when cleared by ATC</div>`;
         html += '</div>';
         el.innerHTML = html;
         wireTap(el.querySelector('.cifp-proc-close'), () => el.remove());
