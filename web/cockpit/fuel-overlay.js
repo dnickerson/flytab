@@ -25,6 +25,26 @@ class FuelOverlay {
      *  max(KF_GAP_MIN_GAL, KF_GAP_FRAC × the leg's actual burn) is excluded. */
     static KF_GAP_MIN_GAL = 0.2;
     static KF_GAP_FRAC = 0.02;
+    /** K-factor: a SET / CONFIRM re-entry this soon after the init a tic made, that put
+     *  back the tic's gallons (within KF_REENTRY_SAME_GAL), is not a tracker reset: the
+     *  CONFIRM FUEL STATE box left open over APPLY TIC did exactly that (tablet,
+     *  2026-12-21: re-entries 4–69 s after the tic, within 0.06 gal). */
+    static KF_REENTRY_MS = 5 * 60 * 1000;
+    static KF_REENTRY_SAME_GAL = 0.15;
+    /** A fuel stop dated more than this long before FUEL ADDED's date/time were filled
+     *  in (show()) was entered after the fact: the tic reading on screen is not what
+     *  the tanks held at that stop, so it is never used and tracked fuel is left alone. */
+    static PAST_STOP_MS = 30 * 60 * 1000;
+    /** A past stop is attached to the first tic measurement taken at or after its
+     *  date/time (the reading after fuelling), if that is within this long. */
+    static PAST_STOP_LINK_MS = 2 * 60 * 60 * 1000;
+    /** A stop record and the history entry written in the same RECORD call (saved
+     *  before measurement_id existed) are matched by time, this close. */
+    static STOP_MATCH_MS = 5000;
+    /** MEASUREMENT HISTORY ✕: how long DELETE? waits for the confirming tap, and the
+     *  shortest gap after arming that counts as a second tap (not a double tap). */
+    static DELETE_CONFIRM_MS = 4000;
+    static DELETE_DOUBLE_TAP_MS = 400;
 
     constructor(container) {
         this._container = container;
@@ -40,13 +60,14 @@ class FuelOverlay {
         this._applying = false;
         // Re-entrancy latch for _recordFuelStop(). That method is synchronous, so two
         // taps cannot overlap today; the latch is kept as a defensive guard in case an
-        // await is ever reintroduced. A double tap is refused by the consumed-reading
-        // guard (_ticsTouchedSinceShow) instead.
+        // await is ever reintroduced. A double tap is refused by the same-stop check
+        // (same airport, date, time and gallons) instead.
         this._recording = false;
         // True once the pilot has moved a slider, typed in a tic field or tapped a
         // ± button since the current show(). show() restores the PREVIOUS
         // measurement into the tic fields, so a fuel stop recorded without touching
-        // them would write the departure figure back as if it had just been measured.
+        // them would write the departure figure back as if it had just been measured;
+        // _recordFuelStop() then saves the stop without using the reading.
         this._ticsTouchedSinceShow = false;
         // Which door the overlay was opened from. show() takes no argument from the
         // preflight call sites (MORE → Fuel Entry in tab-bar.js, the instrument-strip
@@ -54,8 +75,13 @@ class FuelOverlay {
         // re-confirmation and must keep working. app.js's in-flight fuel-stop overlay
         // opens it with show({ requireFreshTics: true }): there the restored reading is
         // the DEPARTURE reading, and BOTH write paths into canonical FuelTankState —
-        // _applyMeasurement() and _recordFuelStop() — must refuse it.
+        // _applyMeasurement() and _recordFuelStop() — must never write it (APPLY
+        // refuses; RECORD saves the stop without it).
         this._requireFreshTics = false;
+        // When show() filled in FUEL ADDED's date/time (ms); see PAST_STOP_MS.
+        this._addFilledAt = Date.now();
+        // When a MEASUREMENT HISTORY ✕ was last armed (see _wireConfirmDelete).
+        this._delArmedAt = 0;
         this._buildDOM();
     }
 
@@ -437,6 +463,10 @@ class FuelOverlay {
 
         // Auto-fill fuel-add date/time with current local time
         const now = new Date();
+        // When the date/time were filled in: a stop dated well before this is a past
+        // stop (see PAST_STOP_MS). Compared with this, not with the time RECORD is
+        // tapped, so a form left open while fuelling still records a stop at the pump.
+        this._addFilledAt = now.getTime();
         const pad = n => String(n).padStart(2, '0');
         this._dom.addDate.value =
             `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -533,8 +563,15 @@ class FuelOverlay {
      * state predates burned_since_init_gal. `gapBurn` is the comms-gap burn estimated
      * since that init, applied or not (gap_burn_since_init_gal); null when the stored
      * state predates that field.
+     * `staleReason` says why `stale` (null when not): 'flow_lost' (fuel-flow data lost
+     * or stuck with the engine running: flow_lost_at), 'unbooked' (running time not yet
+     * booked as burn: engine.pending_gap_ms > 0), 'age' (no sample for
+     * FuelTankState.STALE_MS, nothing else wrong) or 'other' (e.g. no valid tank).
+     * `engineState` is the engine model's state ('off' | 'running' | 'unknown'), null
+     * when the stored state has no engine model.
      * @returns {{gal: number, stale: boolean, since: (string|null), droppedApplied: number,
-     *            flowBurn: (number|null), gapBurn: (number|null)}|null}
+     *            flowBurn: (number|null), gapBurn: (number|null),
+     *            staleReason: (string|null), engineState: (string|null)}|null}
      */
     _trackedTotal() {
         try {
@@ -553,7 +590,18 @@ class FuelOverlay {
                 ? Math.max(0, burned - droppedApplied) : null;
             const g = st.gap_burn_since_init_gal;
             const gapBurn = (typeof g === 'number' && Number.isFinite(g)) ? Math.max(0, g) : null;
-            return { gal, stale, since, droppedApplied, flowBurn, gapBurn };
+            const engineState = (st.engine && typeof st.engine.state === 'string') ? st.engine.state : null;
+            let staleReason = null;
+            if (stale) {
+                const lastMs = st.last_sample_at ? new Date(st.last_sample_at).getTime() : NaN;
+                const staleMs = Number.isFinite(FuelTankState.STALE_MS) ? FuelTankState.STALE_MS : 45 * 60 * 1000;
+                if (st.flow_lost_at) staleReason = 'flow_lost';
+                else if (st.engine && Number(st.engine.pending_gap_ms) > 0) staleReason = 'unbooked';
+                else if (st.requires_confirm && (st.active_tank === 'L' || st.active_tank === 'R') &&
+                    Number.isFinite(lastMs) && Date.now() - lastMs > staleMs) staleReason = 'age';
+                else staleReason = 'other';
+            }
+            return { gal, stale, since, droppedApplied, flowBurn, gapBurn, staleReason, engineState };
         } catch (_) { return null; }
     }
 
@@ -715,6 +763,8 @@ class FuelOverlay {
      * For the K-factor (all read with tracked_gal, before the re-init):
      *   tracked_since  — FuelTankState.initialized_at that tracked_gal counts from
      *   tracked_stale  — tracked_gal was unconfirmed (needsConfirmation())
+     *   tracked_stale_reason — why (see _trackedTotal staleReason), null when not stale
+     *   tracked_engine_state — the engine model's state then ('off' | 'running' | 'unknown')
      *   dropped_applied_since_init_gal — applied dropped-burn gallons inside tracked_gal
      *   flow_burn_since_init_gal — fuel-flow burn since tracked_since
      *                    (burned_since_init_gal − dropped_applied_since_init_gal;
@@ -733,6 +783,8 @@ class FuelOverlay {
         m.tracked_gal = tracked ? tracked.gal : null;
         m.tracked_since = tracked ? tracked.since : null;
         m.tracked_stale = tracked ? tracked.stale : null;
+        m.tracked_stale_reason = tracked ? tracked.staleReason : null;
+        m.tracked_engine_state = tracked ? tracked.engineState : null;
         m.dropped_applied_since_init_gal = tracked ? tracked.droppedApplied : 0;
         m.flow_burn_since_init_gal = tracked ? tracked.flowBurn : null;
         m.gap_burn_since_init_gal = tracked ? tracked.gapBurn : null;
@@ -762,9 +814,8 @@ class FuelOverlay {
 
     _recordFuelStop() {
         // Defensive re-entrancy latch (see the constructor). This method has no await,
-        // so a second RECORD tap runs only after the first has finished; that tap is
-        // refused by the consumed-reading guard (_ticsTouchedSinceShow, cleared below),
-        // not by this latch.
+        // so a second RECORD tap runs only after the first has finished; a duplicate is
+        // refused by the same-stop check below, not by this latch.
         if (this._recording) return;
 
         const gallons = parseFloat(this._dom.addGal.value);
@@ -772,82 +823,124 @@ class FuelOverlay {
             this._setAddStatus('Enter gallons added', 'error');
             return;
         }
-        // Reject before any state mutation unless the pilot entered or confirmed the tic
-        // reading during THIS overlay session. show() restores the previous measurement
-        // into the tic fields, which after any preflight measurement — i.e. always, in
-        // normal use — leaves them non-zero: a value check alone therefore cannot tell a
-        // fresh reading from the departure reading, and recording would write the
-        // departure gallons into FuelTankState with a fresh initialized_at, turning the
-        // fuel-stop overlay's Continue gate green on a measurement that never happened.
-        // A pilot whose true reading equals the restored one confirms it by nudging a ±
-        // button (or the slider) — the handlers set the flag on any interaction, so a +
-        // then − round trip counts, and a correct entry is never made impossible.
-        if (!this._ticsTouchedSinceShow) {
-            this._setAddStatus(
-                'Enter this stop’s tic-mark reading above (tap + then − to confirm an unchanged value) before recording a fuel stop',
-                'error');
-            return;
-        }
-        // Second, narrower guard: the pilot did touch the controls but left both tanks at
-        // 0. ticToGallons(0) evaluates to the polynomial's non-zero y-intercept (~2.24
-        // gal), so checking computed gallons can't detect "no reading entered" — check the
-        // raw tic inputs directly. A genuine 0/0 tic reading (both tanks at empty) is not
-        // a plausible real-world fuel-stop scenario, so treating tic=0,0 as "not entered"
-        // is an acceptable, intentional trade-off.
-        if (this._leftTic === 0 && this._rightTic === 0) {
-            this._setAddStatus('Enter a tic-mark reading above before recording a fuel stop', 'error');
-            return;
-        }
-        const capError = this._ticCapacityError();
-        if (capError) {
-            this._setAddStatus(`${capError} — check the tic reading before recording`, 'error');
-            return;
-        }
         const airport = this._dom.addAirport.value.trim().toUpperCase();
         const date = this._dom.addDate.value;
         const time = this._dom.addTime.value;
         const priceRaw = parseFloat(this._dom.addPrice.value);
         const price = priceRaw > 0 ? priceRaw : null;
+        const stopMs = this._stopTimeMs(date, time);
+
+        // A stop dated well before the form was filled in was entered after the fact
+        // (2026-12-20: a 12-18 stop entered two days later reset tracked fuel to the
+        // post-fuelling tic, 22.9 → 36.0 gal). Its tic reading is not what the tanks
+        // hold now, so it is never used and tracked fuel is left alone.
+        const past = stopMs != null && stopMs < this._addFilledAt - FuelOverlay.PAST_STOP_MS;
+        // Tic marks are optional. They reset tracked fuel only at the pump, and only
+        // when entered or confirmed on THIS visit: show() restores the previous
+        // measurement into the tic fields, so an untouched reading is the departure
+        // reading, and writing it would re-stamp initialized_at — the in-flight
+        // fuel-stop overlay's Continue gate — over a measurement that never happened.
+        // A touched 0/0 is treated as not entered: ticToGallons(0) is the polynomial's
+        // non-zero intercept (~2.24 gal/tank), not empty tanks.
+        const useTics = !past && this._ticsTouchedSinceShow &&
+            !(this._leftTic === 0 && this._rightTic === 0);
+
+        const stops = this._loadStops();
+        const history = this._loadHistory();
+        const dupIdx = stops.findIndex(s => s && typeof s === 'object' &&
+            (s.airport || '') === airport && s.date === date && s.time === time &&
+            Number(s.gallons) === gallons);
+        const dup = dupIdx >= 0 ? stops[dupIdx] : null;
+        // Same airport, date, time and gallons: the same stop entered again (a double
+        // tap, or re-entering it to attach it). Its gallons are already in a history
+        // entry once it is attached, so it is refused rather than counted twice; an
+        // unattached one is attached by the paths below instead of being duplicated.
+        if (dup && (this._isStopAttached(dup, history) || (!useTics && !past))) {
+            this._setAddStatus('This fuel stop is already recorded', 'error');
+            return;
+        }
+        if (useTics) {
+            const capError = this._ticCapacityError();
+            if (capError) {
+                this._setAddStatus(`${capError} — check the tic reading before recording`, 'error');
+                return;
+            }
+        }
+
+        const record = {
+            ...(dup || {}),
+            airport, date, time, gallons,
+            price_per_gallon: price ?? dup?.price_per_gallon ?? null,
+            saved_at: new Date().toISOString(),
+            stop_at: stopMs != null ? new Date(stopMs).toISOString() : null,
+            measurement_id: null,
+        };
 
         this._recording = true;
         try {
-            // Store fuel stop locally (Capacitor Filesystem in Phase 3)
-            const stops = JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]');
-            const record = { airport, date, time, gallons, price_per_gallon: price, saved_at: new Date().toISOString() };
-            stops.push(record);
-            localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
-
-            // Reset tracked fuel from the tic-mark reading already entered above (§A),
-            // exactly like _applyMeasurement() does — a fuel stop is always grounded in
-            // a fresh physical measurement, never computed from "previous + added."
-            // The measurement record (tracked_gal, edm_gal) is taken before init()
-            // re-initialises the tracked state. It also goes into flypi_fuel_history with
-            // the pumped gallons (fuel_stop_gal), so the K-factor can count the leg that
-            // ends at this stop: actual used = previous tic − (this tic − gallons pumped).
-            // Graded against tracked + the gallons pumped (the tic is read after fuelling).
-            const m = this._createRecordedMeasurement(gallons);
-            const leftGal = FuelEngine.ticToGallons(this._leftTic, this._coefficients);
-            const rightGal = FuelEngine.ticToGallons(this._rightTic, this._coefficients);
-            const existingTank = (typeof FuelTankState !== 'undefined') ? FuelTankState.getState() : null;
-            if (typeof FuelTankState !== 'undefined') {
-                FuelTankState.init(leftGal, rightGal, existingTank?.active_tank ?? 'L', 'fuel_stop');
-                m.tank_init_at = FuelTankState.getState()?.initialized_at ?? null;
+            let msg;
+            if (useTics) {
+                // At the pump with a fresh reading: reset tracked fuel from the
+                // tic-mark reading entered above (§A), exactly like _applyMeasurement()
+                // does — never computed from "previous + added." The measurement record
+                // (tracked_gal, edm_gal) is taken before init() re-initialises the
+                // tracked state. It also goes into flypi_fuel_history with the pumped
+                // gallons (fuel_stop_gal), so the K-factor can count the leg that ends
+                // at this stop: actual used = previous tic − (this tic − gallons pumped).
+                // Graded against tracked + the gallons pumped (the tic is read after
+                // fuelling).
+                const m = this._createRecordedMeasurement(gallons);
+                const leftGal = FuelEngine.ticToGallons(this._leftTic, this._coefficients);
+                const rightGal = FuelEngine.ticToGallons(this._rightTic, this._coefficients);
+                const existingTank = (typeof FuelTankState !== 'undefined') ? FuelTankState.getState() : null;
+                record.measurement_id = m.id;
+                this._saveStop(stops, dupIdx, record);
+                if (typeof FuelTankState !== 'undefined') {
+                    FuelTankState.init(leftGal, rightGal, existingTank?.active_tank ?? 'L', 'fuel_stop');
+                    m.tank_init_at = FuelTankState.getState()?.initialized_at ?? null;
+                } else {
+                    m.tank_init_at = null;
+                }
+                FuelState.saveMeasurement(m);
+                this._syncMeasurement({ ...m, fuel_stop_gal: gallons });
+                // The reading has been consumed. Another RECORD needs its own fresh
+                // measurement, not this one.
+                this._ticsTouchedSinceShow = false;
+                window.dispatchEvent(new CustomEvent('fuelstate:changed'));
+                msg = `Recorded: +${gallons.toFixed(1)} gal at ${airport || '—'} → ${m.total_gal.toFixed(1)} gal total`;
+            } else if (past) {
+                // After the fact: attach the gallons to the tic reading taken after
+                // fuelling, so MEASUREMENT HISTORY shows the stop there and the K-factor
+                // can count the leg into it. Tracked fuel and the last measurement are
+                // not touched.
+                const target = this._pastStopTarget(history, stopMs);
+                const when = this._fmtDate(new Date(stopMs));
+                if (target) {
+                    if (target.id == null) {
+                        const t = this._entryMs(target);
+                        target.id = `fm-${t}`;
+                    }
+                    target.fuel_stop_gal = gallons;
+                    record.measurement_id = target.id;
+                    this._saveHistory(history);
+                    msg = `Recorded: +${gallons.toFixed(1)} gal at ${airport || '—'} on ${when}, ` +
+                        `added to the ${this._fmtDate(new Date(this._entryMs(target)))} tic reading. Tracked fuel not changed.`;
+                } else {
+                    msg = `Recorded: +${gallons.toFixed(1)} gal at ${airport || '—'} on ${when}. ` +
+                        'No tic reading within 2 h after it, so the K-factor cannot use it. Tracked fuel not changed.';
+                }
+                this._saveStop(stops, dupIdx, record);
             } else {
-                m.tank_init_at = null;
+                // At the pump with no reading entered this visit: the stop is saved and
+                // tracked fuel is left as it is (it reads low until a tic is applied).
+                this._saveStop(stops, dupIdx, record);
+                msg = `Recorded: +${gallons.toFixed(1)} gal at ${airport || '—'}. Tracked fuel not changed — ` +
+                    'set the tic marks and tap APPLY TIC MEASUREMENT to update it.';
             }
-            FuelState.saveMeasurement(m);
-            this._syncMeasurement({ ...m, fuel_stop_gal: gallons });
-            const newTotal = m.total_gal;
 
-            window.dispatchEvent(new CustomEvent('fuelstate:changed'));
             this._updateSourceDisplay();
             this._renderHistory();
             this._renderKFactor();
-
-            // The reading has been consumed. A second RECORD tap must be backed by its own
-            // fresh measurement, not this one — otherwise a double tap (or a second stop
-            // on the same ramp) re-writes these gallons and re-stamps initialized_at.
-            this._ticsTouchedSinceShow = false;
 
             // Clear inputs and show success
             this._dom.addGal.value = '';
@@ -855,15 +948,94 @@ class FuelOverlay {
             if (this._dom.addGalL) this._dom.addGalL.value = '';
             if (this._dom.addGalR) this._dom.addGalR.value = '';
             // The FUEL ADDED box is empty again: the comparison block goes back to plain
-            // TRACKED (now the re-initialised tank state).
+            // TRACKED.
             this._updateTrackedComparison();
 
-            this._setAddStatus(`Recorded: +${gallons.toFixed(1)} gal at ${airport || '—'} → ${newTotal.toFixed(1)} gal total`, 'ok');
+            this._setAddStatus(msg, 'ok');
         } catch (err) {
             this._setAddStatus(`Save failed: ${err.message}`, 'error');
         } finally {
             this._recording = false;
         }
+    }
+
+    /** FUEL ADDED's local date ("YYYY-MM-DD") and time ("HH:MM") in ms, or null. */
+    _stopTimeMs(date, time) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d{2}:\d{2}/.test(time || '')) return null;
+        // An ISO date-time without an offset is local time.
+        const t = new Date(`${date}T${time.slice(0, 5)}`).getTime();
+        return Number.isFinite(t) ? t : null;
+    }
+
+    _loadStops() {
+        try {
+            const s = JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]');
+            return Array.isArray(s) ? s : [];
+        } catch (_) { return []; }
+    }
+
+    /** Replace the stop at `idx` (≥ 0) with `record`, else append it, and save. */
+    _saveStop(stops, idx, record) {
+        if (idx >= 0) stops[idx] = record; else stops.push(record);
+        localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
+    }
+
+    /** A history entry's time in ms (measured_at, else ts), or null. */
+    _entryMs(m) {
+        const t = m?.measured_at ? new Date(m.measured_at).getTime() : NaN;
+        if (Number.isFinite(t)) return t;
+        return Number.isFinite(m?.ts) ? m.ts : null;
+    }
+
+    /** True when a stop record's gallons are already in a history entry: by
+     *  measurement_id, or (a stop recorded before that field) a fuel-stop entry saved
+     *  within STOP_MATCH_MS of the record. */
+    _isStopAttached(stop, history) {
+        return this._attachedEntry(stop, history) != null;
+    }
+
+    /** The history entry holding a stop record's gallons (fuel_stop_gal), else null.
+     *  See _isStopAttached(). */
+    _attachedEntry(stop, history) {
+        if (!stop || typeof stop !== 'object') return null;
+        // Records saved since v13.75 always carry measurement_id; null means not
+        // attached. Only an older record (no such key) is matched by its save time.
+        if ('measurement_id' in stop) {
+            if (stop.measurement_id == null) return null;
+            return history.find(h => h && h.id === stop.measurement_id && h.fuel_stop_gal != null) ?? null;
+        }
+        const t = stop.saved_at ? new Date(stop.saved_at).getTime() : NaN;
+        if (!Number.isFinite(t)) return null;
+        return history.find(h => h && h.fuel_stop_gal != null &&
+            Math.abs((this._entryMs(h) ?? -Infinity) - t) <= FuelOverlay.STOP_MATCH_MS) ?? null;
+    }
+
+    /** When a stop record's fuelling happened, in ms: stop_at, else its date/time
+     *  fields, else saved_at; null when none parses. */
+    _stopRecordMs(stop) {
+        const a = stop?.stop_at ? new Date(stop.stop_at).getTime() : NaN;
+        if (Number.isFinite(a)) return a;
+        const f = this._stopTimeMs(stop?.date, stop?.time);
+        if (f != null) return f;
+        const s = stop?.saved_at ? new Date(stop.saved_at).getTime() : NaN;
+        return Number.isFinite(s) ? s : null;
+    }
+
+    /** The history entry a past stop at `stopMs` belongs to: the FIRST entry measured
+     *  at or after it, if within PAST_STOP_LINK_MS and not already a fuel stop. Never
+     *  one before the stop time (that is a reading from before fuelling), and never
+     *  skips past the first one to a later entry. */
+    _pastStopTarget(history, stopMs) {
+        let best = null, bestMs = Infinity;
+        for (const h of history) {
+            if (!h || typeof h !== 'object') continue;
+            const t = this._entryMs(h);
+            if (t == null || t < stopMs) continue;
+            if (t < bestMs) { best = h; bestMs = t; }
+        }
+        if (!best || bestMs > stopMs + FuelOverlay.PAST_STOP_LINK_MS) return null;
+        if (best.fuel_stop_gal != null) return null;
+        return best;
     }
 
     /** Sane ceiling for a single dropped-burn correction: a full tank's worth,
@@ -947,49 +1119,106 @@ class FuelOverlay {
         if (!body) return;
 
         const history = this._loadHistory();
+        const stops = this._loadStops();
 
-        if (history.length === 0) {
+        // Every fuel stop is its own row, at the time it was fuelled (Dana 2026-12-21:
+        // a stop entered after the fact must show in the list). A tic entry carries a
+        // FUEL STOP tag only when no stop record holds its gallons (stops recorded
+        // before stop records were attached to their entries).
+        const attachedIdx = new Set();
+        const rows = [];
+        stops.forEach((s, stopIdx) => {
+            if (!s || typeof s !== 'object') return;
+            const e = this._attachedEntry(s, history);
+            if (e) attachedIdx.add(history.indexOf(e));
+            rows.push({ kind: 'stop', s, stopIdx, t: this._stopRecordMs(s) ?? -Infinity, order: -1 });
+        });
+        history.forEach((m, origIdx) => {
+            if (!m || typeof m !== 'object') return;
+            rows.push({ kind: 'tic', m, origIdx, t: this._entryMs(m) ?? -Infinity, order: origIdx });
+        });
+
+        if (rows.length === 0) {
             body.innerHTML = '<tr><td colspan="4" class="fo-hist-empty">No measurements recorded yet</td></tr>';
             return;
         }
-
         body.innerHTML = '';
 
-        // Show newest first; map display index → original array index
-        const slice = [...history].map((m, origIdx) => ({ m, origIdx }))
-            .reverse().slice(0, 25);
+        // Newest first. Same time: the later-saved tic entry first, and a tic reading
+        // above the stop it follows.
+        rows.sort((a, b) => (b.t - a.t) || (b.order - a.order));
 
-        slice.forEach(({ m, origIdx }) => {
-            const dt = m.measured_at ? new Date(m.measured_at) : (m.ts ? new Date(m.ts) : null);
-            const dateStr = dt ? this._fmtDate(dt) : '--';
-            const tic = m.total_gal != null ? m.total_gal.toFixed(1) : '--';
-            const ref = this._historyRefField(m);
-            const trk = Number.isFinite(m[ref]) ? m[ref].toFixed(1) : '--';
-
-            const stopGal = Number(m.fuel_stop_gal);
-            const stopTag = (Number.isFinite(stopGal) && stopGal > 0)
-                ? `<div class="fo-hist-stop">FUEL STOP +${stopGal.toFixed(1)} gal</div>` : '';
-
+        rows.slice(0, 25).forEach((r) => {
             const tr = document.createElement('tr');
-            tr.dataset.origIdx = origIdx;
-            if (stopTag) tr.classList.add('fo-hist-row-stop');
-            tr.innerHTML = `
-                <td>${dateStr}${stopTag}</td>
-                <td>${tic}</td>
-                <td>${trk}</td>
-                <td class="fo-hist-actions">
-                    <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
-                    <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
-                </td>`;
-
-            wireTap(tr.querySelector('.fo-hist-del'), () => {
-                this._deleteHistoryEntry(origIdx);
-            });
-            wireTap(tr.querySelector('.fo-hist-edit'), () => {
-                this._editHistoryRow(origIdx, tr);
-            });
-
+            if (r.kind === 'stop') {
+                const gal = Number(r.s.gallons);
+                const dateStr = Number.isFinite(r.t) ? this._fmtDate(new Date(r.t)) : '--';
+                tr.classList.add('fo-hist-row-stop');
+                tr.dataset.stopIdx = r.stopIdx;
+                tr.innerHTML = `
+                    <td>${dateStr}<div class="fo-hist-stop">FUEL STOP +${Number.isFinite(gal) ? gal.toFixed(1) : '--'} gal</div><div class="fo-hist-stop-apt"></div></td>
+                    <td>--</td>
+                    <td>--</td>
+                    <td class="fo-hist-actions">
+                        <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
+                        <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
+                    </td>`;
+                // Airport is pilot-typed: set as text, never as HTML.
+                tr.querySelector('.fo-hist-stop-apt').textContent = r.s.airport || '';
+                this._wireConfirmDelete(tr.querySelector('.fo-hist-del'), () => this._deleteStop(r.stopIdx));
+                wireTap(tr.querySelector('.fo-hist-edit'), () => this._editStopRow(r.stopIdx, tr));
+            } else {
+                const m = r.m;
+                const dateStr = Number.isFinite(r.t) ? this._fmtDate(new Date(r.t)) : '--';
+                const tic = m.total_gal != null ? m.total_gal.toFixed(1) : '--';
+                const ref = this._historyRefField(m);
+                const trk = Number.isFinite(m[ref]) ? m[ref].toFixed(1) : '--';
+                const stopGal = Number(m.fuel_stop_gal);
+                const stopTag = (!attachedIdx.has(r.origIdx) && Number.isFinite(stopGal) && stopGal > 0)
+                    ? `<div class="fo-hist-stop">FUEL STOP +${stopGal.toFixed(1)} gal</div>` : '';
+                tr.dataset.origIdx = r.origIdx;
+                if (stopTag) tr.classList.add('fo-hist-row-stop');
+                tr.innerHTML = `
+                    <td>${dateStr}${stopTag}</td>
+                    <td>${tic}</td>
+                    <td>${trk}</td>
+                    <td class="fo-hist-actions">
+                        <button class="fo-hist-btn fo-hist-edit" title="Edit">✎</button>
+                        <button class="fo-hist-btn fo-hist-del" title="Delete">✕</button>
+                    </td>`;
+                this._wireConfirmDelete(tr.querySelector('.fo-hist-del'), () => this._deleteHistoryEntry(r.origIdx));
+                wireTap(tr.querySelector('.fo-hist-edit'), () => {
+                    this._editHistoryRow(r.origIdx, tr);
+                });
+            }
             body.appendChild(tr);
+        });
+    }
+
+    /** ✕ deletes only on a second tap: the first turns it into DELETE? for
+     *  DELETE_CONFIRM_MS (Dana 2026-12-21: one tap deleted a tic reading). A second tap
+     *  sooner than DELETE_DOUBLE_TAP_MS after arming is a double tap and is ignored. */
+    _wireConfirmDelete(btn, onDelete) {
+        if (!btn) return;
+        let timer = null;
+        const disarm = () => {
+            clearTimeout(timer); timer = null;
+            btn.textContent = '✕';
+            btn.classList.remove('fo-hist-del-armed');
+            delete btn.dataset.armed;
+        };
+        wireTap(btn, () => {
+            if (btn.dataset.armed === '1') {
+                if (Date.now() - this._delArmedAt < FuelOverlay.DELETE_DOUBLE_TAP_MS) return;
+                disarm();
+                onDelete();
+                return;
+            }
+            btn.dataset.armed = '1';
+            this._delArmedAt = Date.now();
+            btn.textContent = 'DELETE?';
+            btn.classList.add('fo-hist-del-armed');
+            timer = setTimeout(disarm, FuelOverlay.DELETE_CONFIRM_MS);
         });
     }
 
@@ -999,6 +1228,120 @@ class FuelOverlay {
         this._saveHistory(history);
         this._renderHistory();
         this._renderKFactor();
+    }
+
+    /** Delete one fuel-stop record, and take its gallons off the tic entry it was
+     *  attached to (the stop did not happen, so the K-factor must not count them). */
+    _deleteStop(stopIdx) {
+        const stops = this._loadStops();
+        const s = stops[stopIdx];
+        if (!s) return;
+        const history = this._loadHistory();
+        const e = this._attachedEntry(s, history);
+        if (e) {
+            delete e.fuel_stop_gal;
+            this._saveHistory(history);
+        }
+        stops.splice(stopIdx, 1);
+        localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
+        this._renderHistory();
+        this._renderKFactor();
+    }
+
+    /** Edit a fuel-stop row in place: airport, date, time, gallons, price
+     *  (Dana 2026-12-21). Saving goes through _saveStopEdit(). */
+    _editStopRow(stopIdx, tr) {
+        const s = this._loadStops()[stopIdx];
+        if (!s) return;
+        tr.innerHTML = `
+            <td colspan="3" class="fo-hist-edit-cell">
+                <div class="fo-stop-edit-grid">
+                    <label class="fo-stop-edit-label">AIRPORT
+                        <input type="text" class="fo-stop-edit-input fo-stop-edit-apt" maxlength="10"
+                               autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+                    <label class="fo-stop-edit-label">DATE
+                        <input type="date" class="fo-stop-edit-input fo-stop-edit-date"></label>
+                    <label class="fo-stop-edit-label">TIME
+                        <input type="time" class="fo-stop-edit-input fo-stop-edit-time"></label>
+                    <label class="fo-stop-edit-label">GAL ADDED
+                        <input type="number" class="fo-stop-edit-input fo-stop-edit-gal" min="0" max="100" step="0.1"></label>
+                    <label class="fo-stop-edit-label">$/GAL
+                        <input type="number" class="fo-stop-edit-input fo-stop-edit-price" min="0" max="20" step="0.01"></label>
+                </div>
+                <div class="fo-add-status fo-stop-edit-err"></div>
+            </td>
+            <td class="fo-hist-actions">
+                <button class="fo-hist-btn fo-hist-save" title="Save">✔</button>
+                <button class="fo-hist-btn fo-hist-cancel" title="Cancel">✕</button>
+            </td>`;
+        const q = (c) => tr.querySelector(c);
+        // Values set as properties, never as HTML (the airport is pilot-typed).
+        q('.fo-stop-edit-apt').value = s.airport || '';
+        q('.fo-stop-edit-date').value = s.date || '';
+        q('.fo-stop-edit-time').value = (s.time || '').slice(0, 5);
+        q('.fo-stop-edit-gal').value = Number.isFinite(Number(s.gallons)) ? String(s.gallons) : '';
+        q('.fo-stop-edit-price').value = s.price_per_gallon != null ? String(s.price_per_gallon) : '';
+        wireTap(q('.fo-hist-save'), () => {
+            const err = this._saveStopEdit(stopIdx, {
+                airport: q('.fo-stop-edit-apt').value, date: q('.fo-stop-edit-date').value,
+                time: q('.fo-stop-edit-time').value, gal: q('.fo-stop-edit-gal').value,
+                price: q('.fo-stop-edit-price').value,
+            });
+            if (err) { this._setStatus(q('.fo-stop-edit-err'), err, 'error'); return; }
+            this._renderHistory();
+            this._renderKFactor();
+        });
+        wireTap(q('.fo-hist-cancel'), () => this._renderHistory());
+    }
+
+    /**
+     * Save an edited fuel stop. Returns an error message (nothing saved) or null.
+     * Never touches tracked fuel or the last measurement. The stop is taken off the
+     * tic entry it was attached to and attached again by the same rule as a stop
+     * recorded after the fact (_pastStopTarget at the new date/time), so the
+     * K-factor follows a changed time or gallons.
+     */
+    _saveStopEdit(stopIdx, v) {
+        const gallons = parseFloat(v.gal);
+        if (!(gallons > 0) || gallons > 100) return 'Enter gallons added (0.1 to 100)';
+        const time = (v.time || '').slice(0, 5);
+        const stopMs = this._stopTimeMs(v.date, time);
+        if (stopMs == null) return 'Enter a date and time';
+        if (stopMs > Date.now() + 5 * 60 * 1000) return 'That date and time is in the future';
+        let price = null;
+        if (String(v.price ?? '').trim() !== '') {
+            price = parseFloat(v.price);
+            if (!(price >= 0) || price > 20) return 'Enter a price per gallon (0 to 20), or leave it empty';
+            if (price === 0) price = null;
+        }
+        const airport = String(v.airport || '').trim().toUpperCase().slice(0, 10);
+
+        const stops = this._loadStops();
+        const s = stops[stopIdx];
+        if (!s) return 'This fuel stop no longer exists';
+        if (stops.some((o, i) => i !== stopIdx && o && typeof o === 'object' &&
+                (o.airport || '') === airport && o.date === v.date && o.time === time &&
+                Number(o.gallons) === gallons)) {
+            return 'This fuel stop is already recorded';
+        }
+
+        const history = this._loadHistory();
+        const old = this._attachedEntry(s, history);
+        if (old) delete old.fuel_stop_gal;
+        const target = this._pastStopTarget(history, stopMs);
+        if (target) {
+            if (target.id == null) target.id = `fm-${this._entryMs(target)}`;
+            target.fuel_stop_gal = gallons;
+        }
+        stops[stopIdx] = {
+            ...s, airport, date: v.date, time, gallons, price_per_gallon: price,
+            stop_at: new Date(stopMs).toISOString(),
+            measurement_id: target ? target.id : null,
+            edited_at: new Date().toISOString(),
+        };
+        if (old || target) this._saveHistory(history);
+        localStorage.setItem('flytab_fuel_stops', JSON.stringify(stops));
+        return null;
     }
 
     _editHistoryRow(origIdx, tr) {
@@ -1082,8 +1425,16 @@ class FuelOverlay {
      *                record with no matching history entry) lies between them
      *   unusable   — a figure is missing / not finite (incl. nothing tracked)
      *   reset      — next.tracked_since is not the init prev created (prev.tank_init_at):
-     *                the tracker was SET / CONFIRMed in between
-     *   unconfirmed — next's tracked figure was stale (next.tracked_stale)
+     *                the tracker was SET / CONFIRMed in between. Not a reset when that
+     *                re-entry came within KF_REENTRY_MS of prev's init and put back
+     *                prev's gallons (next.ref + flow burn + dropped applied within
+     *                KF_REENTRY_SAME_GAL of prev.total_gal; needs the flow burn)
+     *   unconfirmed — next's tracked figure was stale (next.tracked_stale) for a reason
+     *                that loses burn: fuel-flow data lost or stuck, running time not yet
+     *                booked, an invalid tank, or no sample for STALE_MS without the
+     *                engine seen off. Stale by age alone with the engine off is counted.
+     *                Stale records saved before tracked_stale_reason existed are counted
+     *                only when they carry a comms-gap figure (the gap rule then applies)
      *   unusable   — actual or tracked used is not positive (e.g. the tic rose with no
      *                fuel stop recorded)
      *   gap        — next.gap_burn_since_init_gal (comms-gap burn estimated since the
@@ -1131,19 +1482,31 @@ class FuelOverlay {
                 hasInit: 'tank_init_at' in m,
                 initAt: m.tank_init_at ?? null,
                 stale: m.tracked_stale === true,
+                hasReason: 'tracked_stale_reason' in m,
+                staleReason: m.tracked_stale_reason ?? null,
+                engineState: m.tracked_engine_state ?? null,
                 dropped: Number.isFinite(dropped) && dropped > 0 ? dropped : 0,
                 flowBurn: Number.isFinite(flow) ? flow : null,
                 gapBurn: Number.isFinite(gap) ? gap : null,
             };
         }).sort((a, b) => a.ts - b.ts);
 
-        // A stop recorded with this version wrote a history entry in the same call
+        // A stop recorded at the pump with a tic wrote a history entry in the same call
         // (timestamps milliseconds apart). Allow a few seconds for that match.
-        const MATCH_MS = 5000;
+        const MATCH_MS = FuelOverlay.STOP_MATCH_MS;
         const stopEntryTimes = entries.filter(e => e.isStop).map(e => e.ts);
+        const historyIds = new Set(history.filter(m => m && m.fuel_stop_gal != null && m.id != null)
+            .map(m => m.id));
         const legacyStopTimes = [];
         for (const st of stops) {
-            const t = toMs(st?.saved_at) ?? (st?.date ? toMs(`${st.date}T${st.time || '00:00'}`) : null);
+            // Attached to a history entry (at the pump with a tic, or a past stop
+            // attached to the tic after it): its gallons are already counted there.
+            if (st?.measurement_id != null && historyIds.has(st.measurement_id)) continue;
+            // Placed at the stop's own date/time (stop_at). A stop recorded after the
+            // fact is saved long after it happened, and its saved_at would exclude a
+            // later leg instead of the leg the fuel went into.
+            const t = toMs(st?.stop_at) ?? toMs(st?.saved_at) ??
+                (st?.date ? toMs(`${st.date}T${st.time || '00:00'}`) : null);
             if (t == null) continue;
             if (!stopEntryTimes.some(e => Math.abs(e - t) <= MATCH_MS)) legacyStopTimes.push(t);
         }
@@ -1158,8 +1521,14 @@ class FuelOverlay {
             if (!Number.isFinite(prev.tic) || !Number.isFinite(next.tic) || !Number.isFinite(next.ref)) {
                 excluded.unusable++; continue;
             }
-            if (prev.initAt == null || next.since !== prev.initAt) { excluded.reset++; continue; }
-            if (next.stale) { excluded.unconfirmed++; continue; }
+            if (prev.initAt == null || (next.since !== prev.initAt && !this._kfSameReentry(prev, next))) {
+                excluded.reset++; continue;
+            }
+            if (next.stale && !(next.hasReason
+                ? (next.staleReason === 'age' && next.engineState === 'off')
+                : next.gapBurn != null)) {
+                excluded.unconfirmed++; continue;
+            }
             const a = prev.tic - (next.tic - next.stopGal);
             const t = next.flowBurn != null ? next.flowBurn : prev.tic - next.ref - next.dropped;
             if (!(a > 0) || !(t > 0)) { excluded.unusable++; continue; }
@@ -1190,6 +1559,27 @@ class FuelOverlay {
             pairs++;
         }
         return { actual, tracked, pairs, excluded };
+    }
+
+    /**
+     * True when next's init (tracked_since) is a SET / CONFIRM re-entry made within
+     * KF_REENTRY_MS after prev's init (tank_init_at) that put back prev's gallons: the
+     * gallons entered, rebuilt as next.ref + flow burn + dropped applied since that
+     * re-entry, are within KF_REENTRY_SAME_GAL of prev.total_gal. Needs the flow burn.
+     * Burn between prev's init and the re-entry is then not in the leg's tracked
+     * figure; inside KF_REENTRY_MS (on the ground, box still open) it is within the
+     * same tolerance.
+     */
+    _kfSameReentry(prev, next) {
+        const toMs = (v) => (v == null || v === '') ? NaN : new Date(v).getTime();
+        const initMs = toMs(prev.initAt);
+        const sinceMs = toMs(next.since);
+        if (!Number.isFinite(initMs) || !Number.isFinite(sinceMs)) return false;
+        const dt = sinceMs - initMs;
+        if (!(dt > 0) || dt > FuelOverlay.KF_REENTRY_MS) return false;
+        if (next.flowBurn == null || !Number.isFinite(next.ref) || !Number.isFinite(prev.tic)) return false;
+        const entered = next.ref + next.flowBurn + next.dropped;
+        return Math.abs(entered - prev.tic) <= FuelOverlay.KF_REENTRY_SAME_GAL + 1e-9;
     }
 
     /** "N legs excluded: …" for the K-factor panel, or '' when none were. */

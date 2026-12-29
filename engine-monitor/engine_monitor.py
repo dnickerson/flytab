@@ -18,7 +18,7 @@ Usage:
 Access at: http://stratux.local:8080
 """
 
-VERSION = "3.5.0"
+VERSION = "3.5.1"
 
 # Contract version for the payload shape and shared physical constants FlyTab
 # depends on (field names, nesting, units, usable_capacity_gal and similar).
@@ -47,6 +47,7 @@ import threading
 import signal
 import itertools
 import math
+import re
 import socket
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -97,6 +98,9 @@ CONFIG = {
     'WEB_BIND': '0.0.0.0',  # Bind all interfaces — must be reachable from the tablet over the aircraft WiFi, not just localhost
     'ACTIVE_FILE': 'capture_active.txt',
     'ACTIVE_CSV': 'flight_active.csv',
+    # /opt (DATA_DIR) is on the SD card, outside the Stratux RAM overlay: data not
+    # fsynced when power drops is lost (2026-11-30 crank reboot). Seconds between syncs.
+    'FSYNC_INTERVAL_S': 1.0,
     'LOG_FILE': 'engine_monitor.log',
     'STRATUX_HTTP_URL': 'http://localhost/getSituation',  # Stratux HTTP API (won't interfere with ForeFlight)
     'STRATUX_POLL_INTERVAL': 1.0,  # Seconds between HTTP polls
@@ -1188,6 +1192,9 @@ def capture_thread_func():
         state.capture_start_time = datetime.now()
         state.last_data_time = time.time()
 
+        next_sync = time.monotonic() + CONFIG['FSYNC_INTERVAL_S']
+        last_sync_error_log = 0.0
+
         lines_read = 0
         lines_parsed = 0
         consecutive_empty = 0  # Track consecutive empty reads
@@ -1198,6 +1205,18 @@ def capture_thread_func():
 
         while not state.stop_event.is_set():
             try:
+                # Force what's written so far onto the SD card about once a second,
+                # also while the serial line is quiet (reads time out every 0.5 s).
+                now_mono = time.monotonic()
+                if now_mono >= next_sync:
+                    next_sync = now_mono + CONFIG['FSYNC_INTERVAL_S']
+                    try:
+                        sync_to_disk(out_file, csv_file)
+                    except OSError as e:
+                        if now_mono - last_sync_error_log >= 60:
+                            last_sync_error_log = now_mono
+                            log(f"Warning: fsync of capture files failed: {e}")
+
                 # Track if data was waiting before read (for diagnostic)
                 data_was_waiting = hasattr(ser, 'in_waiting') and ser.in_waiting > 0
 
@@ -1217,11 +1236,7 @@ def capture_thread_func():
 
                     # Only write to file in live mode
                     if out_file:
-                        out_file.write(line_str)
-                        # Flush periodically (every 100 lines) instead of every line
-                        # to avoid blocking serial reads at 6Hz data rate
-                        if lines_read % 100 == 0:
-                            out_file.flush()
+                        out_file.write(line_str)  # line-buffered; synced to disk at the loop top
 
                     # Parse for live display
                     parsed = parse_line(line_str)
@@ -1434,6 +1449,64 @@ def capture_thread_func():
 
     state.capturing = False
 
+def sync_to_disk(*files):
+    """Flush and fsync each open file (None entries are skipped). Raises OSError."""
+    for f in files:
+        if f and not f.closed:
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def _unique_path(directory, stem, ext):
+    """directory/stem+ext, or stem_1, stem_2... if taken: never an existing file."""
+    path = os.path.join(directory, f"{stem}{ext}")
+    counter = 1
+    while os.path.exists(path):
+        path = os.path.join(directory, f"{stem}_{counter}{ext}")
+        counter += 1
+    return path
+
+
+def set_aside_previous_capture():
+    """Keep the active files a power cut left behind before a new capture opens
+    them with 'w'. The Pi has no RTC, so after a reboot datetime.now() is the same
+    every boot: names get a counter rather than replacing an earlier orphan.
+    A CSV holding only its header has nothing to keep and is removed."""
+    data_dir = CONFIG['DATA_DIR']
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+
+    active_path = os.path.join(data_dir, CONFIG['ACTIVE_FILE'])
+    if os.path.exists(active_path):
+        orphan_path = _unique_path(data_dir, f"capture_orphan_{stamp}", '.txt')
+        os.rename(active_path, orphan_path)
+        log(f"Moved orphan file to {os.path.basename(orphan_path)}")
+
+    csv_path = os.path.join(data_dir, CONFIG['ACTIVE_CSV'])
+    if os.path.exists(csv_path):
+        if os.path.getsize(csv_path) > len(CSV_HEADER) + 2:  # More than just the header
+            orphan_path = _unique_path(data_dir, f"flight_orphan_{stamp}", '.csv')
+            os.rename(csv_path, orphan_path)
+            log(f"Moved orphan CSV to {os.path.basename(orphan_path)}")
+        else:
+            os.remove(csv_path)
+
+
+_DOWNLOAD_NAME = re.compile(r'(stream|flight)_[A-Za-z0-9._-]+')
+
+
+def download_path(name):
+    """Real path of a capture file to serve for /download/<name>, or None.
+    Only a plain stream_*/flight_* name of a regular file directly in DATA_DIR:
+    no '/', and a symlink resolving outside DATA_DIR is refused."""
+    if not _DOWNLOAD_NAME.fullmatch(name):
+        return None
+    data_dir = os.path.realpath(CONFIG['DATA_DIR'])
+    path = os.path.realpath(os.path.join(data_dir, name))
+    if os.path.dirname(path) != data_dir or not os.path.isfile(path):
+        return None
+    return path
+
+
 def start_capture():
     """Start the capture thread."""
     if state.capturing:
@@ -1441,14 +1514,7 @@ def start_capture():
 
     state.manually_stopped = False
 
-    # Check for orphan active file
-    active_path = os.path.join(CONFIG['DATA_DIR'], CONFIG['ACTIVE_FILE'])
-    if os.path.exists(active_path):
-        # Rename orphan file
-        orphan_name = f"capture_orphan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-        orphan_path = os.path.join(CONFIG['DATA_DIR'], orphan_name)
-        os.rename(active_path, orphan_path)
-        log(f"Moved orphan file to {orphan_name}")
+    set_aside_previous_capture()
 
     state.stop_event.clear()
     state.capturing = True
@@ -1749,10 +1815,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_json(get_diagnostics())
 
         elif path.startswith('/download/'):
-            filename = path[10:]  # Remove '/download/'
-            filepath = os.path.join(CONFIG['DATA_DIR'], filename)
-            allowed = filename.startswith('stream_') or filename.startswith('flight_')
-            if os.path.exists(filepath) and allowed:
+            filepath = download_path(path[len('/download/'):])
+            if filepath:
+                filename = os.path.basename(filepath)
                 try:
                     content_type = 'text/csv' if filename.endswith('.csv') else 'text/plain'
                     self.send_response(200)

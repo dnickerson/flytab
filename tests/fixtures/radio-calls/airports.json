@@ -1,0 +1,633 @@
+{
+ "source": "NASR bundle {\"effective_date\": \"2026-12-24\", \"expiration_date\": \"2027-01-21\", \"sua_count\": 1240, \"remarks_count\": 18182, \"bundle_version\": 12}",
+ "airports": [
+  {
+   "icao": "KCAE",
+   "name": "Columbia Metro",
+   "city": "Columbia",
+   "state": "SC",
+   "lat": 33.938838,
+   "lon": -81.119536,
+   "elev_ft": 236,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "twr",
+     "freq": "119.5"
+    },
+    {
+     "type": "clr_del",
+     "freq": "119.75"
+    },
+    {
+     "type": "atis",
+     "freq": "120.15"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.9"
+    },
+    {
+     "type": "app",
+     "freq": "124.15",
+     "sector": "110-289"
+    },
+    {
+     "type": "dep",
+     "freq": "124.15",
+     "sector": "110-289"
+    },
+    {
+     "type": "app",
+     "freq": "133.4",
+     "sector": "290-109"
+    },
+    {
+     "type": "dep",
+     "freq": "133.4",
+     "sector": "290-109"
+    }
+   ],
+   "longest_rwy_ft": 8601,
+   "runways": [
+    {
+     "id": "05/23"
+    },
+    {
+     "id": "11/29"
+    },
+    {
+     "id": "H1"
+    }
+   ]
+  },
+  {
+   "icao": "KCLT",
+   "name": "Charlotte/Douglas Intl",
+   "city": "Charlotte",
+   "state": "NC",
+   "lat": 35.213187,
+   "lon": -80.951379,
+   "elev_ft": 748,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "twr",
+     "freq": "118.1",
+     "sector": "RWY 18/36"
+    },
+    {
+     "type": "app",
+     "freq": "120.05",
+     "sector": "120-295 8000 FT & BLW"
+    },
+    {
+     "type": "dep",
+     "freq": "120.05",
+     "sector": "120-295 8000 FT & BLW"
+    },
+    {
+     "type": "app",
+     "freq": "120.5",
+     "sector": "246-074 ABV 8000 FT"
+    },
+    {
+     "type": "dep",
+     "freq": "120.5",
+     "sector": "246-074 ABV 8000 FT"
+    },
+    {
+     "type": "atis",
+     "freq": "121.15",
+     "sector": "ARR"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.8",
+     "sector": "WEST"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.9",
+     "sector": "EAST"
+    },
+    {
+     "type": "app",
+     "freq": "124.0",
+     "sector": "075-245  ABV 8000 FT"
+    },
+    {
+     "type": "dep",
+     "freq": "124.0",
+     "sector": "075-245  ABV 8000 FT"
+    },
+    {
+     "type": "app",
+     "freq": "126.15"
+    },
+    {
+     "type": "twr",
+     "freq": "126.4",
+     "sector": "RWY 01R/19L"
+    },
+    {
+     "type": "clr_del",
+     "freq": "127.15"
+    },
+    {
+     "type": "app",
+     "freq": "128.325",
+     "sector": "001-119 8000 FT & BLW"
+    },
+    {
+     "type": "dep",
+     "freq": "128.325",
+     "sector": "001-119 8000 FT & BLW"
+    },
+    {
+     "type": "atis",
+     "freq": "132.1",
+     "sector": "DEP"
+    },
+    {
+     "type": "twr",
+     "freq": "133.35",
+     "sector": "RWY 01L/19R"
+    },
+    {
+     "type": "app",
+     "freq": "134.75",
+     "sector": "296-360 8000 FT & BLW"
+    },
+    {
+     "type": "dep",
+     "freq": "134.75",
+     "sector": "296-360 8000 FT & BLW"
+    }
+   ],
+   "longest_rwy_ft": 10000,
+   "runways": [
+    {
+     "id": "01L/19R"
+    },
+    {
+     "id": "01R/19L"
+    },
+    {
+     "id": "18/36"
+    }
+   ]
+  },
+  {
+   "icao": "KCUB",
+   "name": "Jim Hamilton L B Owens",
+   "city": "Columbia",
+   "state": "SC",
+   "lat": 33.970472,
+   "lon": -80.99525,
+   "elev_ft": 193,
+   "tower": false,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "123.075"
+    },
+    {
+     "type": "unicom",
+     "freq": "123.075"
+    },
+    {
+     "type": "asos",
+     "freq": "118.675"
+    }
+   ],
+   "longest_rwy_ft": 5011,
+   "cd_facility": "Columbia Apch",
+   "runways": [
+    {
+     "id": "13/31"
+    }
+   ]
+  },
+  {
+   "icao": "KEQY",
+   "name": "Charlotte/Monroe Exec",
+   "city": "Monroe",
+   "state": "NC",
+   "lat": 35.017416,
+   "lon": -80.622056,
+   "elev_ft": 682,
+   "tower": false,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "122.700"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.700"
+    },
+    {
+     "type": "asos",
+     "freq": "135.775"
+    }
+   ],
+   "longest_rwy_ft": 7001,
+   "cd_facility": "Charlotte Apch",
+   "runways": [
+    {
+     "id": "05/23"
+    }
+   ]
+  },
+  {
+   "icao": "KGMU",
+   "name": "Greenville Downtown",
+   "city": "Greenville",
+   "state": "SC",
+   "lat": 34.847932,
+   "lon": -82.349998,
+   "elev_ft": 1048,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "119.900"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "twr",
+     "freq": "119.9"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.25"
+    },
+    {
+     "type": "atis",
+     "freq": "127.075"
+    },
+    {
+     "type": "asos",
+     "freq": "127.075"
+    }
+   ],
+   "longest_rwy_ft": 5393,
+   "runways": [
+    {
+     "id": "01/19"
+    },
+    {
+     "id": "10/28"
+    },
+    {
+     "id": "H1"
+    },
+    {
+     "id": "H2"
+    }
+   ]
+  },
+  {
+   "icao": "KGSP",
+   "name": "Greenville Spartanburg Intl",
+   "city": "Greer",
+   "state": "SC",
+   "lat": 34.895671,
+   "lon": -82.218859,
+   "elev_ft": 964,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "120.100"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "app",
+     "freq": "118.8",
+     "sector": "WEST"
+    },
+    {
+     "type": "dep",
+     "freq": "118.8",
+     "sector": "WEST"
+    },
+    {
+     "type": "app",
+     "freq": "119.4",
+     "sector": "EAST"
+    },
+    {
+     "type": "dep",
+     "freq": "119.4",
+     "sector": "EAST"
+    },
+    {
+     "type": "twr",
+     "freq": "120.1"
+    },
+    {
+     "type": "app",
+     "freq": "120.6"
+    },
+    {
+     "type": "dep",
+     "freq": "120.6"
+    },
+    {
+     "type": "clr_del",
+     "freq": "121.9"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.9"
+    },
+    {
+     "type": "atis",
+     "freq": "134.25"
+    }
+   ],
+   "longest_rwy_ft": 11001,
+   "cd_facility": "Atlanta Artcc",
+   "runways": [
+    {
+     "id": "04/22"
+    }
+   ]
+  },
+  {
+   "icao": "KJQF",
+   "name": "Concord-Padgett Rgnl",
+   "city": "Concord",
+   "state": "NC",
+   "lat": 35.38777,
+   "lon": -80.709133,
+   "elev_ft": 704,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "134.650"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "clr_del",
+     "freq": "118.55"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.85"
+    },
+    {
+     "type": "atis",
+     "freq": "133.675"
+    },
+    {
+     "type": "twr",
+     "freq": "134.65"
+    },
+    {
+     "type": "awos",
+     "freq": "133.675"
+    }
+   ],
+   "longest_rwy_ft": 7402,
+   "cd_facility": "Clt Apch",
+   "runways": [
+    {
+     "id": "02/20"
+    },
+    {
+     "id": "H1"
+    }
+   ]
+  },
+  {
+   "icao": "KLKR",
+   "name": "Lancaster County-Mc Whirter Fld",
+   "city": "Lancaster",
+   "state": "SC",
+   "lat": 34.722904,
+   "lon": -80.85459,
+   "elev_ft": 486,
+   "tower": false,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "122.725"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.725"
+    },
+    {
+     "type": "awos",
+     "freq": "120.825"
+    }
+   ],
+   "longest_rwy_ft": 6004,
+   "cd_facility": "Charlotte Apch",
+   "runways": [
+    {
+     "id": "06/24"
+    }
+   ]
+  },
+  {
+   "icao": "KMCO",
+   "name": "Orlando Intl",
+   "city": "Orlando",
+   "state": "FL",
+   "lat": 28.429394,
+   "lon": -81.308993,
+   "elev_ft": 96,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "twr",
+     "freq": "118.45",
+     "sector": "RWY 17L/35R, 17R/35L"
+    },
+    {
+     "type": "atis",
+     "freq": "120.525",
+     "sector": "DEP"
+    },
+    {
+     "type": "atis",
+     "freq": "121.25",
+     "sector": "ARR"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.8",
+     "sector": "WEST"
+    },
+    {
+     "type": "twr",
+     "freq": "124.3",
+     "sector": "RWY 18L/36R, 18R/36L"
+    },
+    {
+     "type": "gnd",
+     "freq": "126.4",
+     "sector": "EAST"
+    },
+    {
+     "type": "clr_del",
+     "freq": "134.7"
+    }
+   ],
+   "longest_rwy_ft": 12005,
+   "runways": [
+    {
+     "id": "17L/35R"
+    },
+    {
+     "id": "17R/35L"
+    },
+    {
+     "id": "18L/36R"
+    },
+    {
+     "id": "18R/36L"
+    }
+   ]
+  },
+  {
+   "icao": "KORL",
+   "name": "Orlando Exec",
+   "city": "Orlando",
+   "state": "FL",
+   "lat": 28.545463,
+   "lon": -81.332931,
+   "elev_ft": 113,
+   "tower": true,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "118.700"
+    },
+    {
+     "type": "unicom",
+     "freq": "122.950"
+    },
+    {
+     "type": "twr",
+     "freq": "118.7"
+    },
+    {
+     "type": "gnd",
+     "freq": "121.4"
+    },
+    {
+     "type": "atis",
+     "freq": "127.25"
+    },
+    {
+     "type": "clr_del",
+     "freq": "128.45"
+    },
+    {
+     "type": "asos",
+     "freq": "127.25"
+    }
+   ],
+   "longest_rwy_ft": 6004,
+   "cd_facility": "Orlando Apch",
+   "runways": [
+    {
+     "id": "07/25"
+    },
+    {
+     "id": "13/31"
+    }
+   ]
+  },
+  {
+   "icao": "KT73",
+   "name": "Kirk Air Base",
+   "city": "Lancaster",
+   "state": "SC",
+   "lat": 34.674317,
+   "lon": -80.682291,
+   "elev_ft": 578,
+   "tower": false,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "122.900"
+    }
+   ],
+   "longest_rwy_ft": 4400,
+   "cd_facility": "Charlotte Apch",
+   "runways": [
+    {
+     "id": "05W/23W"
+    },
+    {
+     "id": "11W/29W"
+    },
+    {
+     "id": "15/33"
+    },
+    {
+     "id": "16W/34W"
+    }
+   ]
+  },
+  {
+   "icao": "KUZA",
+   "name": "Rock Hill/York County/Bryant Fld",
+   "city": "Rock Hill",
+   "state": "SC",
+   "lat": 34.987833,
+   "lon": -81.057167,
+   "elev_ft": 666,
+   "tower": false,
+   "frequencies": [
+    {
+     "type": "ctaf",
+     "freq": "123.050"
+    },
+    {
+     "type": "unicom",
+     "freq": "123.050"
+    },
+    {
+     "type": "asos",
+     "freq": "120.775"
+    }
+   ],
+   "longest_rwy_ft": 5500,
+   "cd_facility": "On Fss Freq, Ctc Charlotte Apch",
+   "runways": [
+    {
+     "id": "02/20"
+    }
+   ]
+  }
+ ]
+}

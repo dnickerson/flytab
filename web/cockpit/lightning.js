@@ -15,6 +15,12 @@ class LightningLayer {
         this._cleanupTimer = null;
         this._reconnectTimer = null;
         this._renderer = L.canvas({ padding: 0.5 });
+        // Leaflet fires 'add' after Renderer.onAdd has created the canvas, and builds a new
+        // canvas each time the renderer is re-added; mark it so a flight debrief can hide it.
+        this._renderer.on('add', () => {
+            const c = this._renderer && this._renderer._container;
+            if (c) c.classList.add('live-lightning');
+        });
 
         // Config
         this._maxAge = 20 * 60 * 1000;   // 20 minutes in ms

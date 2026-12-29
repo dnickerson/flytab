@@ -100,7 +100,7 @@ class WindCompass {
         return 'No METAR wind';
     }
 
-    /** Source and age of the METAR driving METAR mode, flagged STALE past 75 min like the WX tab. */
+    /** Source and age of the METAR driving METAR mode (at wx.nowMs if set), flagged STALE past 75 min like the WX tab. */
     static _metarAgeHtml(wx) {
         const obs = wx?.metar?.decoded?.observed_at;
         if (!obs) return '';
@@ -108,7 +108,8 @@ class WindCompass {
         if (isNaN(dt.getTime())) return '';
         const hh = String(dt.getUTCHours()).padStart(2, '0');
         const mm = String(dt.getUTCMinutes()).padStart(2, '0');
-        const ageMin = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60000));
+        // nowMs: a flight replay's moment (recorded METAR, airport-popup.js); live weather has none.
+        const ageMin = Math.max(0, Math.round(((wx.nowMs ?? Date.now()) - dt.getTime()) / 60000));
         const age = ageMin < 60 ? `${ageMin}m ago` : `${Math.floor(ageMin / 60)}h ${ageMin % 60}m ago`;
         const stale = ageMin > 75;
         const src = wx.source ? `${String(wx.source).toUpperCase()} ` : '';

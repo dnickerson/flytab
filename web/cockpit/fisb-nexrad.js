@@ -1114,7 +1114,7 @@ class FisbNexrad {
 
             const poly = L.polygon(hull, {
                 color: '#00e5ff', weight: 4, fillColor: '#00e5ff', fillOpacity: 0.08,
-                dashArray: '8,5', interactive: false,
+                dashArray: '8,5', interactive: false, className: 'cb-build',
             }).addTo(this._map);
             this._cbOverlays.push(poly);
 
@@ -1140,7 +1140,7 @@ class FisbNexrad {
                 const distNm = wind.spd * 0.75 * (15 / 60);
                 const tip = FisbClient._destPoint(center[0], center[1], stormDir, distNm);
                 const arrow = L.polyline([[center[0], center[1]], [tip.lat, tip.lon]], {
-                    color: '#00e5ff', weight: 3, opacity: 0.85, interactive: false,
+                    color: '#00e5ff', weight: 3, opacity: 0.85, interactive: false, className: 'cb-build',
                 }).addTo(this._map);
                 this._cbOverlays.push(arrow);
             }

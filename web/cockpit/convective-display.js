@@ -125,6 +125,7 @@ class ConvectiveDisplay {
                 fillOpacity: ring.probability * 0.07,
                 dashArray:   isDashed ? '6,4' : null,
                 interactive: false,
+                className:   'live-conv-ring',   // hidden by CSS during a flight debrief (with .conv-badge, .beam-ht-annotation, .conv-intel-status)
             }).addTo(this._map);
             this._rings.push(circle);
         }

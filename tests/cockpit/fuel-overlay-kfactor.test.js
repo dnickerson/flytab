@@ -4,8 +4,10 @@
  * A leg (prev measurement → next measurement) counts only when:
  *  - next carries the tracking fields (tracked_since …); older entries are excluded,
  *  - next.tracked_since is the FuelTankState init that prev's APPLY TIC / RECORD FUEL
- *    STOP created (no widget SET or recovery CONFIRM re-init in between),
- *  - next's tracked figure was not stale (UNCONFIRMED),
+ *    STOP created (no widget SET or recovery CONFIRM re-init in between; one within
+ *    5 min that put back the same gallons does not count as a re-init),
+ *  - next's tracked figure was not stale (UNCONFIRMED) for a reason that loses burn
+ *    (stale by age alone with the engine seen off is counted),
  *  - tracked burn (flow only: applied dropped-burn corrections are added back) is
  *    within 25 % of actual burn.
  * Excluded legs are counted and named in the panel. The New K-Factor guidance is
@@ -515,5 +517,169 @@ describe('F2: legs with comms-gap burn', () => {
     it('nothing tracked: the record says null', () => {
         applyTic(6, 6);
         expect(history()[0].gap_burn_since_init_gal).toBeNull();
+    });
+});
+
+// Tablet, 2026-12-21: every leg was excluded. The CONFIRM FUEL STATE box (stale state
+// at startup) stayed open over APPLY TIC, and its CONFIRM re-ran init() 4–69 s after the
+// tic with the same gallons ("tracker reset"); the end readings were stale by age alone
+// after a night on the ground ("unconfirmed").
+describe('K-factor: same-gallons re-entry right after a tic is not a tracker reset', () => {
+    /** What fuel-tanks.js SET / CONFIRM does with the box's (refreshed) values. */
+    function reenter(dl = 0, dr = 0) {
+        const st = FuelTankState.getState();
+        FuelTankState.init(Number(st.left_gal.toFixed(1)) + dl, Number(st.right_gal.toFixed(1)) + dr,
+            st.active_tank, 'reentry');
+    }
+
+    it('CONFIRM 8 s after APPLY TIC with the same gallons: the leg counts', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);            // 36.0
+        at(NOW + 8000);
+        reenter();
+        fly(10.0);
+        applyTic(6, 6);              // 26.0: actual 10.0, tracked 10.0
+        expect(history()[1].tracked_since).not.toBe(history()[0].tank_init_at);
+        const kf = overlay._computeKFactor();
+        expect(kf.pairs).toBe(1);
+        expect(kf.excluded.reset).toBe(0);
+        expect(panel().excludedShown).toBe(false);
+    });
+
+    it('a 0.1 gal difference (the box rounds each tank to 0.1) still counts', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        at(NOW + 8000);
+        reenter(-0.1, 0);
+        fly(10.0);
+        applyTic(6, 6);
+        expect(overlay._computeKFactor().pairs).toBe(1);
+    });
+
+    it('different gallons entered within 5 min: still a tracker reset', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        at(NOW + 30000);
+        reenter(-0.5, -0.5);         // the pilot typed a different figure (18 is the per-tank cap)
+        fly(10.0);
+        applyTic(6, 6);
+        expect(panel().excluded).toBe('1 leg excluded: 1 tracker reset');
+    });
+
+    it('same gallons but more than 5 min after the tic: still a tracker reset', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        at(NOW + 6 * 60000);
+        reenter();
+        fly(10.0);
+        applyTic(6, 6);
+        expect(panel().excluded).toBe('1 leg excluded: 1 tracker reset');
+    });
+
+    it('same gallons but no recorded flow burn (TRACKED edited by hand): still a tracker reset', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        at(NOW + 8000);
+        reenter();
+        fly(10.0);
+        applyTic(6, 6);
+        const h = history();
+        h[1].flow_burn_since_init_gal = null;
+        localStorage.setItem('flypi_fuel_history', JSON.stringify(h));
+        expect(panel().excluded).toBe('1 leg excluded: 1 tracker reset');
+    });
+});
+
+describe('K-factor: unconfirmed only when burn may be missing', () => {
+    /** Burn `gal` with the engine running (RPM 2400), one frame per 10 s. */
+    function flyRunning(gal, gph = 10) {
+        const steps = Math.round(gal / (gph * 10 / 3600));
+        for (let i = 0; i < steps; i++) { at(NOW + 10000); FuelTankState.onFrame(NOW, gph, 2400); }
+    }
+    function shutdown() {
+        for (let i = 0; i < 4; i++) { at(NOW + 10000); FuelTankState.onFrame(NOW, 0, 0); }
+    }
+
+    it('stale by age with the engine seen off: counted; the record says why', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);            // 36.0
+        flyRunning(10.0);
+        shutdown();
+        expect(FuelTankState.getState().engine.state).toBe('off');
+        at(NOW + 12 * 3600000);      // overnight on the ground
+        applyTic(6, 6);              // 26.0
+        const h1 = history()[1];
+        expect(h1.tracked_stale).toBe(true);
+        expect(h1.tracked_stale_reason).toBe('age');
+        expect(h1.tracked_engine_state).toBe('off');
+        const kf = overlay._computeKFactor();
+        expect(kf.pairs).toBe(1);
+        expect(kf.excluded.unconfirmed).toBe(0);
+        expect(kf.tracked / kf.actual).toBeCloseTo(1, 2);
+    });
+
+    it('stale by age with the engine last seen running: excluded unconfirmed', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        flyRunning(10.0);
+        at(NOW + 50 * 60000);        // data simply stopped
+        applyTic(6, 6);
+        const h1 = history()[1];
+        expect(h1.tracked_stale_reason).toBe('age');
+        expect(h1.tracked_engine_state).toBe('running');
+        expect(panel().excluded).toBe('1 leg excluded: 1 unconfirmed');
+    });
+
+    it('fuel-flow data lost with the engine running: excluded unconfirmed', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        flyRunning(10.0);
+        at(NOW + 5000);
+        expect(FuelTankState.markFlowLost(NOW, 10, 2400)).toBe(true);
+        applyTic(6, 6);
+        expect(history()[1].tracked_stale_reason).toBe('flow_lost');
+        expect(panel().excluded).toBe('1 leg excluded: 1 unconfirmed');
+    });
+
+    it('a reading that is not stale records null reason and the engine state', () => {
+        FuelTankState.init(18, 18, 'L');
+        applyTic(11, 11);
+        flyRunning(10.0);
+        applyTic(6, 6);
+        expect(history()[1].tracked_stale).toBe(false);
+        expect(history()[1].tracked_stale_reason).toBeNull();
+        expect(history()[1].tracked_engine_state).toBe('running');
+    });
+
+    describe('stale records saved before the reason existed', () => {
+        function legacyStaleLeg(gapBurn) {
+            FuelTankState.init(18, 18, 'L');
+            applyTic(11, 11);
+            fly(10.0);
+            at(NOW + 50 * 60000);
+            applyTic(6, 6);
+            const h = history();
+            for (const m of h) { delete m.tracked_stale_reason; delete m.tracked_engine_state; }
+            h[1].tracked_stale = true;
+            h[1].gap_burn_since_init_gal = gapBurn;
+            localStorage.setItem('flypi_fuel_history', JSON.stringify(h));
+        }
+
+        it('with a comms-gap figure under the threshold: counted', () => {
+            legacyStaleLeg(0);
+            const kf = overlay._computeKFactor();
+            expect(kf.pairs).toBe(1);
+            expect(kf.excluded.unconfirmed).toBe(0);
+        });
+
+        it('with a comms-gap figure over the threshold: excluded as a comms gap', () => {
+            legacyStaleLeg(1.0);
+            expect(panel().excluded).toBe('1 leg excluded: 1 comms gap');
+        });
+
+        it('with no comms-gap figure: excluded unconfirmed', () => {
+            legacyStaleLeg(null);
+            expect(panel().excluded).toBe('1 leg excluded: 1 unconfirmed');
+        });
     });
 });

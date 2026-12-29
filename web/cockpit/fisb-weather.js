@@ -254,7 +254,7 @@ class FisbWeatherDisplay {
 
         const html = `<div class="wind-barb-icon">${rows}</div>`;
         const icon = L.divIcon({
-            className: '',
+            className: 'live-adv',   // today's data: hidden by CSS during a flight replay
             html,
             // No iconSize — let the div auto-size to its content so the
             // background always surrounds all rows regardless of text length.
@@ -394,6 +394,8 @@ class FisbWeatherDisplay {
      * Collects every polygon that contains the tap point and opens a single consolidated popup.
      */
     _handleAdvisoryTap(clientX, clientY) {
+        // A flight replay hides today's advisories (CSS): a tap must not open one it cannot see.
+        try { if (this._map.getContainer?.()?.classList?.contains('debrief-live-hidden')) return; } catch (_) {}
         // LINE advisories (freezing-level contours) are skipped — they're map
         // overlays, not tappable weather areas.
         const allPolygons = [
@@ -593,7 +595,7 @@ class FisbWeatherDisplay {
         if (isUrgent) color = '#ff0000';
 
         const icon = L.divIcon({
-            className: 'pirep-marker',
+            className: 'pirep-marker live-adv',
             html: `<span style="color:${color};font-size:${isUrgent ? 18 : 14}px;text-shadow:0 0 3px #000;">${symbol}</span>`,
             iconSize: [20, 20],
             iconAnchor: [10, 10],
@@ -655,6 +657,7 @@ class FisbWeatherDisplay {
             fillColor: '#ff2222',
             fillOpacity: 0.12,
             dashArray: isConvective ? '8,4' : null,
+            className: 'live-adv',   // today's data: hidden by CSS during a flight replay
         };
 
         const polygon = L.polygon(sigmet.points, style);
@@ -710,8 +713,8 @@ class FisbWeatherDisplay {
         this._seenAdvisoryKeys.add(key);
 
         const shape = isLine
-            ? L.polyline(airmet.points, { color, weight: 2, opacity: 0.7, dashArray: '6,4' })
-            : L.polygon(airmet.points, { color, weight: 1.5, fillColor: color, fillOpacity: 0.10 });
+            ? L.polyline(airmet.points, { color, weight: 2, opacity: 0.7, dashArray: '6,4', className: 'live-adv' })
+            : L.polygon(airmet.points, { color, weight: 1.5, fillColor: color, fillOpacity: 0.10, className: 'live-adv' });
 
         shape.addTo(layer);
 
@@ -910,6 +913,7 @@ class FisbWeatherDisplay {
             weight: 2,
             fillColor: '#ff6600',
             fillOpacity: 0.18,
+            className: 'live-adv',   // today's data: hidden by CSS during a flight replay
         });
         polygon.bindPopup(
             `<div style="font-family:var(--font-ui);max-width:320px">
@@ -947,7 +951,7 @@ class FisbWeatherDisplay {
         if (notam.lat == null || notam.lon == null) return;
 
         const icon = L.divIcon({
-            className: 'notam-marker',
+            className: 'notam-marker live-adv',
             html: `<span style="font-size:16px;text-shadow:0 0 3px #000;">\ud83d\udccb</span>`,
             iconSize: [22, 22],
             iconAnchor: [11, 11],

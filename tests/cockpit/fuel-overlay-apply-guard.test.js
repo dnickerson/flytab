@@ -258,7 +258,9 @@ describe('APPLY at an in-flight fuel stop — requires a reading taken this sess
         expect(tank().total).toBe(36);
     });
 
-    it('still refuses RECORD from the same untouched reading', async () => {
+    it('RECORD from the same untouched reading saves the stop but never writes the reading', async () => {
+        // Tic marks are optional on RECORD (fuel-overlay-fuelstop-after.test.js), but an
+        // untouched reading is still never written: the Continue gate stays red.
         const departure = await departWith(MAX_TIC);
         const atStop = flyFor(2.0, 8.5);
 
@@ -267,10 +269,11 @@ describe('APPLY at an in-flight fuel stop — requires a reading taken this sess
         overlay._dom.addAirport.value = 'KMYL';
         tap('fo-add-record');
 
-        expect(overlay._dom.addStatus.className).toContain('fo-add-status-error');
+        expect(overlay._dom.addStatus.className).not.toContain('fo-add-status-error');
+        expect(overlay._dom.addStatus.textContent).toMatch(/Tracked fuel not changed/);
         expect(tank().total).toBe(atStop.total);
         expect(tank().stampedAt).toBe(departure.stampedAt);
-        expect(JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]')).toHaveLength(0);
+        expect(JSON.parse(localStorage.getItem('flytab_fuel_stops') || '[]')).toHaveLength(1);
     });
 });
 

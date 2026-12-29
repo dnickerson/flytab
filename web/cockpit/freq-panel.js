@@ -9,6 +9,8 @@
  *  - the Center frequency for this position and altitude, when a provider is
  *    set (setCenterProvider) and has one. NOT WIRED YET: no Center data source
  *    (ARTCC sector frequencies by altitude) exists; the section stays hidden.
+ * With opts.callView (a RadioCallView factory) a second tab, CALL, shows the next
+ * radio call to read; the panel opens on the tab used last.
  */
 class FreqPanel {
     constructor(container, opts = {}) {
@@ -20,6 +22,7 @@ class FreqPanel {
         this.onCurrentChange = null;      // (mhz|null) -> map button text
         this._el = null;
         this._build();
+        if (opts.callView) this._addCallTab(opts.callView);
     }
 
     get current() { return FreqHistory.list()[0]?.mhz ?? null; }
@@ -33,11 +36,13 @@ class FreqPanel {
         this._render();
         this._el.classList.add('open');
         this._el.setAttribute('aria-hidden', 'false');
+        if (this._callView && this._tab === 'call') this._callView.show();
     }
 
     hide() {
         this._el.classList.remove('open');
         this._el.setAttribute('aria-hidden', 'true');
+        this._callView?.hide();
     }
 
     toggle() { if (this.visible) this.hide(); else this.show(); }
@@ -54,6 +59,7 @@ class FreqPanel {
                 <div class="freq-title">RADIO</div>
                 <button class="freq-close btn-close" aria-label="Close">✕</button>
             </div>
+            <div class="freq-body">
             <div class="freq-center" hidden></div>
             <div class="freq-entry">
                 <div class="freq-display" aria-live="polite"><span class="freq-one">1</span><span class="freq-typed"></span></div>
@@ -62,7 +68,8 @@ class FreqPanel {
                 <button class="freq-enter">ENTER</button>
             </div>
             <div class="freq-hist-title">HISTORY</div>
-            <div class="freq-hist"></div>`;
+            <div class="freq-hist"></div>
+            </div>`;
         this._container.appendChild(el);
         this._el = el;
 
@@ -75,6 +82,33 @@ class FreqPanel {
             L.DomEvent.disableScrollPropagation(el);
         }
     }
+
+    /** make(container) -> RadioCallView */
+    _addCallTab(make) {
+        const tabs = document.createElement('div');
+        tabs.className = 'freq-tabs';
+        tabs.innerHTML = '<button class="freq-tab" data-tab="freq">FREQ</button><button class="freq-tab" data-tab="call">CALL</button>';
+        this._el.querySelector('.freq-head').after(tabs);
+        const body = document.createElement('div');
+        body.className = 'freq-call';
+        this._el.appendChild(body);
+        this._callView = make(body);
+        tabs.querySelectorAll('.freq-tab').forEach((b) => wireTap(b, () => this._setTab(b.dataset.tab)));
+        this._setTab('freq');
+    }
+
+    _setTab(tab) {
+        this._tab = tab;
+        this._el.classList.toggle('is-call', tab === 'call');
+        this._el.querySelectorAll('.freq-tab').forEach((b) => {
+            b.classList.toggle('active', b.dataset.tab === tab);
+            b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+        });
+        if (tab === 'call' && this.visible) this._callView.show(); else this._callView.hide();
+    }
+
+    /** A frequency tapped on the CALL tab becomes the current one. */
+    keepFrequency(mhz, label) { this._keep(mhz, label ? { label } : {}); this._renderHistory(); }
 
     _key(k) {
         this._error = '';
