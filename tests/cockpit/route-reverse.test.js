@@ -163,6 +163,26 @@ describe('REV in the planner', () => {
         expect(show(p._route)).toBe('KLKR:dep IAF1:fix! KCDN:dest MAP1:fix!');
     });
 
+    it('a second approach replaces the first in the original planner too; the arrival stays (2026-12-28)', () => {
+        const wp = (icao) => ({ icao, lat: 42.1, lon: -86.2 });
+        const load = (procType, before, after = []) => ({ icao: 'KBEH', procType, insertBefore: before.map(wp), insertAfter: after.map(wp), airportWp: null });
+        const p = panel([P('KC91', 'dep'), P('KBEH', 'dest')]);
+        p._toast = vi.fn();
+        p.insertApproach(load('STAR', ['ARR1']));
+        p.insertApproach(load('APPROACH', ['WOVKA', 'MALLY', 'RW28']));
+        expect(p._toast).not.toHaveBeenCalled();
+        p.insertApproach(load('APPROACH', ['HAPUR', 'GIDPE', 'MALLY', 'WESUG', 'RW28'], ['ZUYDU']));
+        expect(p._route.map((r) => r.id).join(' ')).toBe('KC91 ARR1 HAPUR GIDPE MALLY WESUG RW28 KBEH ZUYDU');
+        expect(p._toast).toHaveBeenCalledWith('Approach replaced');
+    });
+
+    it('an approach saved before kinds were recorded is replaced; a round trip keeps its departure', () => {
+        const p = panel([P('KLKR', 'dep'), P('OLD1', 'fix', { proc: true }), P('KLKR', 'dest'), P('OLDMA', 'fix', { proc: true })]);
+        p._toast = vi.fn();
+        p.insertApproach({ icao: 'KLKR', insertBefore: [{ icao: 'CTF', lat: 34.6, lon: -80.3 }], insertAfter: [], airportWp: null });
+        expect(show(p._route)).toBe('KLKR:dep CTF:fix! KLKR:dest');
+    });
+
     it('the procedure mark survives Apply and a reload of the applied plan', async () => {
         const p = panel([P('KLKR', 'dep'), P('IAF1', 'fix', { proc: true }), P('KCDN', 'dest')]);
         p._coords = { KLKR: { lat: 34.7, lon: -80.8 }, IAF1: { lat: 34.3, lon: -80.6 }, KCDN: { lat: 34.3, lon: -80.6 } };

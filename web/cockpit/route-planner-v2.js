@@ -692,22 +692,6 @@ class RoutePlannerV2 extends RoutePlannerPanel {
         this._render();
     }
 
-    /**
-     * Remove the approach/arrival fixes of the destination at index d (those just
-     * before it and the missed approach after it). Returns the destination's new index.
-     */
-    _dropProcedure(d, kind = null) {
-        const r = this._route;
-        if (d < 0) return d;
-        // kind: only that kind of procedure (an approach replaces an approach, not
-        // the STAR before it -- pre-merge review, 2026-10-16). proc === true: an
-        // older save without the kind, treated as either.
-        const drop = (p) => p.proc && (kind == null || p.proc === kind || p.proc === true);
-        for (let k = r.length - 1; k > d; k--) if (drop(r[k])) r.splice(k, 1);
-        for (let k = d - 1; k > 0 && r[k].proc; k--) if (drop(r[k])) { r.splice(k, 1); d--; }
-        return d;
-    }
-
     /** Stop building at the end of the field (see _insertToken). */
     _endAppend() { this._appendMode = false; }
 
@@ -1016,21 +1000,9 @@ class RoutePlannerV2 extends RoutePlannerPanel {
         this._replacing = null;
         this._cursorAtEnd = false;
         this._endAppend();
-        // A new approach into the destination replaces the one loaded before:
-        // both were flown (RNAV 07, then ILS 25 after a runway change -- review, 2026-10-16).
-        const icao = String(detail?.icao || '');
-        const ids = new Set([icao, icao.length <= 3 ? 'K' + icao : icao, icao.length === 4 && icao[0] === 'K' ? icao.slice(1) : icao]);
-        const kind = detail?.procType === 'STAR' ? 'STAR' : 'APPROACH';
-        const d = this._destPillIndex();
-        let replaced = false;
-        if (d >= 0 && ids.has(this._route[d].id)) {
-            const before = this._route.length;
-            this._dropProcedure(d, kind);
-            replaced = this._route.length !== before;
-        }
-        super.insertApproach({ ...detail, procType: kind });
+        // Replaces the one loaded before, in RoutePlannerPanel.insertApproach.
+        super.insertApproach(detail);
         this._inputEl?.blur();
-        if (replaced) this._toast(kind === 'STAR' ? 'Arrival replaced' : 'Approach replaced');
     }
 
     _startInsert(at) {
