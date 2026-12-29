@@ -520,3 +520,59 @@ describe('the last three (2026-10-19)', () => {
         document.removeEventListener('notam:tfrs', enr);
     });
 });
+
+// Preflight, 2026-12-29: "The notams are not retrieving as they should."
+describe('airports and NOTAMs that were silently left out (v13.84)', () => {
+    const route = (dep, dest, ...wps) => ({ departure: dep, destination: dest, waypoints: wps });
+    const A = (icao) => ({ icao, type: 'APT', lat: 42, lon: -86 }), F = (icao) => ({ icao, type: 'FIX', lat: 42, lon: -86 });
+    function withPlan(plan) { const wx = makeWx(); delete wx._getStationList; wx._flightPlan = plan; return wx; }
+    const KC91_KBEH = () => route('KC91', 'KBEH', A('KC91'), F('HAPUR'), F('GIDPE'), F('RW28'), A('KBEH'), F('ZUYDU'));
+    const asked = () => new URL(globalThis.fetch.mock.calls[0][0]).searchParams.get('location');
+
+    it('an airport with a digit in its id is a station; runway and approach fixes are not', () => {
+        expect(withPlan(KC91_KBEH())._getStationList()).toEqual(['KC91', 'KBEH']);
+        expect(withPlan(route('KLKR', 'KT73', A('KLKR'), F('RW06'), F('CF123'), A('KT73')))._getStationList()).toEqual(['KLKR', 'KT73']);
+        // no type on the waypoint: the departure and destination still count
+        expect(withPlan(route('KC91', 'KT73', { icao: 'KC91' }, { icao: 'RW24' }, { icao: 'KT73' }))._getStationList()).toEqual(['KC91', 'KT73']);
+    });
+
+    it('KC91 is asked for as C91 (the FAA id) and its NOTAMs are filed under KC91', async () => {
+        answer({ features: [feat('C91', 'C91 RWY 09/27 CLSD'), feat('BEH', 'BEH RWY 10/28 CLSD')], failed: [] });
+        const wx = withPlan(KC91_KBEH());
+        await wx._fetchNotams();
+        expect(asked()).toBe('C91,KBEH');
+        expect(wx._notams.map((n) => n.airport).sort()).toEqual(['KBEH', 'KC91']);
+        expect(warnings(wx)).toEqual([]);
+    });
+
+    it('KC91 not answered (the proxy says C91): NOT AVAILABLE, not "none"', async () => {
+        answer({ features: [feat('BEH', 'BEH RWY 10/28 CLSD')], failed: ['C91'] });
+        const wx = withPlan(KC91_KBEH());
+        await wx._fetchNotams();
+        expect(wx._notamMissing).toEqual(['KC91']);
+        expect(warnings(wx).join()).toMatch(/KC91: NOTAMs NOT AVAILABLE/);
+    });
+
+    it('two airports with the same NOTAM number: both shown; the same NOTAM twice: once', async () => {
+        const same = { number: '12/045' };
+        answer({ features: [feat('LKR', 'LKR RWY 06/24 CLSD', same), feat('CAE', 'CAE RWY 11/29 CLSD', same), feat('CAE', 'CAE RWY 11/29 CLSD', same)], failed: [] });
+        const wx = makeWx();
+        await wx._fetchNotams();
+        expect(wx._notams.map((n) => n.airport).sort()).toEqual(['KCAE', 'KLKR']);
+    });
+
+    it('en route: the same number from two ARTCCs keeps both', async () => {
+        const same = { number: '12/045' };
+        answer({ features: [feat('ZJX', 'GA..AIRSPACE MOODY 1 MOA ACT', same), feat('ZTL', 'SC..AIRSPACE GAMECOCK C MOA ACT', same)], failed: [] });
+        const wx = makeWx();
+        await wx._fetchEnrouteNotams();
+        expect(wx._enrouteNotams.map((n) => n.airport).sort()).toEqual(['ZJX', 'ZTL']);
+    });
+
+    it('two offices, one number, one airport: both shown', async () => {
+        answer({ features: [feat('LKR', 'LKR RWY 06/24 CLSD', { number: '12/045', accountId: 'LKR' }), feat('LKR', 'LKR OBST TOWER LGT OUT OF SERVICE', { number: '12/045', accountId: 'AND' })], failed: [] });
+        const wx = makeWx();
+        await wx._fetchNotams();
+        expect(wx._notams).toHaveLength(2);
+    });
+});
