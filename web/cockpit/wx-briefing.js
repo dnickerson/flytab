@@ -1152,6 +1152,8 @@ class WxBriefing {
             }
             // Ensure destination appears last — flight plans often store only
             // intermediate waypoints, leaving the destination out of plan.waypoints.
+            // The same for the departure: left out, its NOTAMs were never asked for.
+            if (dep && !icaos.includes(dep)) icaos.unshift(dep);
             if (dest && dest !== dep && !icaos.includes(dest)) icaos.push(dest);
             return icaos;
         }

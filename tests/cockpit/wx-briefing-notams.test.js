@@ -536,6 +536,11 @@ describe('airports and NOTAMs that were silently left out (v13.84)', () => {
         expect(withPlan(route('KC91', 'KT73', { icao: 'KC91' }, { icao: 'RW24' }, { icao: 'KT73' }))._getStationList()).toEqual(['KC91', 'KT73']);
     });
 
+    it('a plan that stores only the points in between still asks for both ends', () => {
+        expect(withPlan(route('KC91', 'KBEH', F('HAPUR'), F('GSH')))._getStationList()).toEqual(['KC91', 'GSH', 'KBEH']);
+        expect(withPlan(route('KLKR', 'KLKR', A('KLKR'), A('KCAE'), A('KLKR')))._getStationList()).toEqual(['KLKR', 'KCAE', 'KLKR']);
+    });
+
     it('KC91 is asked for as C91 (the FAA id) and its NOTAMs are filed under KC91', async () => {
         answer({ features: [feat('C91', 'C91 RWY 09/27 CLSD'), feat('BEH', 'BEH RWY 10/28 CLSD')], failed: [] });
         const wx = withPlan(KC91_KBEH());
