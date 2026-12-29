@@ -159,6 +159,12 @@ class ConfigEditor {
             'showCallsign':   { type: 'bool', label: 'Show Callsign' },
         }));
 
+        sections.push(this._renderSection('radioCalls', 'Radio Calls', this._cockpitConfig.radioCalls || {}, {
+            'aircraftType':    { type: 'text', label: 'Aircraft Type As Spoken' },
+            'sayExperimental': { type: 'bool', label: 'Say "Experimental" On First Call' },
+            'sayNovember':     { type: 'bool', label: 'Say "November" After The Type' },
+        }));
+
         sections.push(this._renderSection('logbook', 'Logbook', this._cockpitConfig.logbook || {}, {
             'autoCreate': { type: 'bool', label: 'Auto Create' },
             'defaultConditions': { type: 'select', options: ['VFR', 'IFR'], label: 'Default Conditions' },

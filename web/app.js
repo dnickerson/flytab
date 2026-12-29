@@ -1024,7 +1024,25 @@ class FlyTabApp {
         this._guard('Radio frequencies', () => {
             const mapAreaEl = document.querySelector('.map-area');
             if (typeof FreqPanel === 'undefined' || !mapAreaEl) return;
-            this.freqPanel = new FreqPanel(mapAreaEl, { getSituation: () => this.stratuxClient?.situation ?? null });
+            const getSituation = () => this.stratuxClient?.situation ?? null;
+            const callView = typeof RadioCallView === 'undefined' ? null : (el) => {
+                const view = new RadioCallView(el, {
+                    getSituation,
+                    nasrDb,
+                    getDestIdent: () => ActiveRoute.getDestWp()?.icao || null,
+                    getPhase: () => window.engineML?.lastResult?.phase ?? null,
+                    getConfig: () => ({
+                        tail: CockpitConfig.aircraft('tail'),
+                        type: CockpitConfig.get('radioCalls.aircraftType') || CockpitConfig.aircraft('type'),
+                        sayExperimental: CockpitConfig.get('radioCalls.sayExperimental') !== false,
+                        sayNovember: CockpitConfig.get('radioCalls.sayNovember') === true,
+                    }),
+                    onFrequency: (mhz, label) => this.freqPanel.keepFrequency(mhz, label),
+                });
+                this.stratuxClient?.addEventListener('stratux:situation', (e) => view.noteSituation(e.detail));
+                return view;
+            };
+            this.freqPanel = new FreqPanel(mapAreaEl, { getSituation, callView });
             this.freqPanel.onCurrentChange = (mhz) => this.cockpitMap.setFreqButton(mhz);
             this.cockpitMap.onFreqTap = () => this.freqPanel.toggle();
             this.cockpitMap.setFreqButton(this.freqPanel.current);

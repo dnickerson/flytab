@@ -13050,6 +13050,43 @@ body:has(.checklist-page.visible) > .toast { z-index: 900; }
     font-size: var(--text-sm); font-weight: 800; cursor: pointer;
 }
 
+/* Radio panel tabs and the CALL tab (cockpit/radio-call-view.js) */
+.freq-body, .freq-call, .rc { display: flex; flex-direction: column; gap: 6px; }
+.freq-call { display: none; }
+.freq-panel.is-call { width: 400px; }
+.freq-panel.is-call .freq-body { display: none; }
+.freq-panel.is-call .freq-call { display: flex; }
+.freq-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.freq-tab, .rc-mode, .rc-save, .rc-suggest {
+    min-height: var(--touch-min, 56px); border-radius: 6px; border: 2px solid var(--border-strong);
+    background: var(--bg-primary); color: var(--text-primary); padding: 0 10px;
+    font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 800; cursor: pointer; touch-action: manipulation;
+}
+.freq-tab.active, .rc-suggest { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rc-suggest[hidden] { display: none; }
+.rc-input {
+    width: 100%; min-width: 0; min-height: var(--touch-min, 56px); box-sizing: border-box; padding: 0 8px;
+    border: 2px solid var(--border-strong); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary);
+    font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 800;
+}
+.rc-freqs { display: grid; gap: 4px; }
+.rc-freq {
+    min-height: var(--touch-min, 56px); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border: 2px solid var(--accent); border-radius: 8px; background: var(--bg-primary); padding: 0 10px; cursor: pointer;
+}
+.rc-mhz { font-family: var(--font-instrument); font-size: var(--text-xl); font-weight: 900; color: var(--text-primary); }
+.rc-sector { font-family: var(--font-ui); font-size: var(--text-xs); font-weight: 700; color: var(--text-secondary); text-align: right; }
+.rc-text { display: grid; gap: 8px; background: var(--bg-primary); border: 2px solid var(--border-strong); border-radius: 8px; padding: 10px; }
+.rc-say { font-family: var(--font-ui); font-size: var(--text-xl); line-height: 1.35; font-weight: 800; color: var(--text-primary); }
+.rc-missing { background: var(--color-caution); color: #000; border-radius: 4px; padding: 0 4px; }
+.rc-lbl { font-family: var(--font-ui); font-size: var(--text-xs); font-weight: 800; color: var(--text-secondary); }
+.rc-check { color: var(--color-caution-on-light); }
+.rc-warn { font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 800; color: var(--color-danger-on-light); }
+.rc-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.rc-field { display: grid; gap: 2px; min-width: 0; }
+.rc-name-row { display: flex; gap: 4px; }
+.rc-notes { display: grid; gap: 4px; font-family: var(--font-ui); font-size: var(--text-xs); font-weight: 700; color: var(--text-secondary); }
+
 /* TFR rows in the airspace popup (tfr.faa.gov) */
 .as-pop-row.as-pop-tfr { border-left: 6px solid var(--color-danger); padding-left: 8px; }
 .as-pop-tfr .as-pop-name { color: var(--color-danger-on-light); }

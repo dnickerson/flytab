@@ -145,6 +145,7 @@ class CockpitConfig {
             showCallsign: true,
         },
         patternAltAboveFieldFt: 1000,
+        radioCalls: { aircraftType: '', sayExperimental: true, sayNovember: false },
         airspaceStyles: {
             B: { color: '#0088ff', weight: 2, fillOpacity: 0.08 },
             C: { color: '#ff44ff', weight: 1.5, fillOpacity: 0.06 },

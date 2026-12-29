@@ -190,6 +190,11 @@
   "convective": {
     "enabled": false
   },
+  "radioCalls": {
+    "aircraftType": "RV9",
+    "sayExperimental": true,
+    "sayNovember": false
+  },
   "airspace_alerts": {
     "enabled": true,
     "lead_time_min": 2,
