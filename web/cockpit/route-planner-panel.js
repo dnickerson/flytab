@@ -208,6 +208,22 @@ class RoutePlannerPanel {
     }
 
     /**
+     * Remove the approach/arrival fixes of the destination at index d (those just
+     * before it and the missed approach after it). Returns the destination's new index.
+     */
+    _dropProcedure(d, kind = null) {
+        const r = this._route;
+        if (d < 0) return d;
+        // kind: only that kind of procedure (an approach replaces an approach, not
+        // the STAR before it -- pre-merge review, 2026-10-16). proc === true: an
+        // older save without the kind, treated as either.
+        const drop = (p) => p.proc && (kind == null || p.proc === kind || p.proc === true);
+        for (let k = r.length - 1; k > d; k--) if (drop(r[k])) r.splice(k, 1);
+        for (let k = d - 1; k > 0 && r[k].proc; k--) if (drop(r[k])) { r.splice(k, 1); d--; }
+        return d;
+    }
+
+    /**
      * Insert approach procedure waypoints into the current route.
      * Called from the cifp:load-procedure custom event fired by ApproachCharts.
      *
@@ -215,8 +231,10 @@ class RoutePlannerPanel {
      * @param {Array}   insertBefore  Waypoints to insert before the airport: IAF … RW##
      * @param {Array}   insertAfter   Waypoints to insert after the airport: MAP, missed approach fixes
      * @param {Object}  airportWp     Airport waypoint (runway threshold) — used for coord storage only
+     * @param {string}  procType      'APPROACH' (default) or 'STAR'
      */
     insertApproach({ icao, insertBefore, insertAfter, airportWp, procType }) {
+        const kind = procType === 'STAR' ? 'STAR' : 'APPROACH';
         // Cache coordinates so the planner can resolve approach fixes without a NASR lookup
         const storeCoord = (wp) => {
             if (!wp || !Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) return;
@@ -238,11 +256,21 @@ class RoutePlannerPanel {
         if (airportIdx < 0) airportIdx = this._route.findIndex(p => p.type !== 'dep' && isAirport(p));
         if (airportIdx < 0) airportIdx = this._route.findIndex(isAirport);
 
+        // A new approach into the destination replaces the one loaded before: both were
+        // flown (RNAV 07, then ILS 25 after a runway change -- review, 2026-10-16; the
+        // original planner still did it until 2026-12-28). A STAR replaces a STAR.
+        let replaced = false;
+        if (airportIdx >= 0 && this._route[airportIdx].type === 'dest') {
+            const before = this._route.length;
+            airportIdx = this._dropProcedure(airportIdx, kind);
+            replaced = this._route.length !== before;
+        }
+
         // proc: an approach fix for this airport; REV drops it (it belongs to
         // the old destination's approach, not the way back).
         const toPill = (wp) => Object.assign(
             // the kind ('APPROACH' / 'STAR'): an approach replaces an approach, not an arrival
-            { id: wp.icao, type: 'fix', proc: procType || true },
+            { id: wp.icao, type: 'fix', proc: kind },
             wp.alt != null ? { altFt: wp.alt } : {}
         );
         const beforePills = insertBefore.map(toPill);
@@ -251,7 +279,10 @@ class RoutePlannerPanel {
         if (airportIdx >= 0) {
             // Airport is in the route — splice approach fixes around it
             if (afterPills.length > 0) this._route.splice(airportIdx + 1, 0, ...afterPills);
-            if (beforePills.length > 0) this._route.splice(airportIdx, 0, ...beforePills);
+            // An arrival goes before an approach already loaded, not between its runway and the airport.
+            let at = airportIdx;
+            if (kind === 'STAR') while (at > 1 && this._route[at - 1].proc) at--;
+            if (beforePills.length > 0) this._route.splice(at, 0, ...beforePills);
         } else {
             // Airport not in route — append before the destination pill (or at end)
             const destIdx = this._destPillIndex();
@@ -260,6 +291,7 @@ class RoutePlannerPanel {
         }
 
         this._render();
+        if (replaced) this._toast(kind === 'STAR' ? 'Arrival replaced' : 'Approach replaced');
     }
 
     /**

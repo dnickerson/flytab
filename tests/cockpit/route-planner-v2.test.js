@@ -1276,6 +1276,16 @@ describe('Route Planner (preview): flight-readiness review fixes (2026-10-16)', 
         expect(p._route.find((r) => r.id === 'IA25').proc).toBe('APPROACH');
     });
 
+    it('an arrival loaded after the approach goes before it, not after its runway (2026-12-28)', () => {
+        const STAR = (n) => ({ icao: 'KAIK', procType: 'STAR', insertBefore: [{ icao: `${n}1`, lat: 33.8, lon: -81.4 }, { icao: `${n}2`, lat: 33.75, lon: -81.45 }], insertAfter: [] });
+        const p = make([{ id: 'KLKR', type: 'dep' }, { id: 'CAE', type: 'fix' }, { id: 'KAIK', type: 'dest' }]);
+        p.insertApproach({ ...APP('25'), procType: 'APPROACH' });
+        p.insertApproach(STAR('ST'));
+        expect(field(p)).toBe('KLKR:dep CAE:fix ST1:fix* ST2:fix* IA25:fix* RW25:fix* KAIK:dest MA25:fix*');
+        p.insertApproach(STAR('SU'));                                   // another arrival replaces only the arrival
+        expect(field(p)).toBe('KLKR:dep CAE:fix SU1:fix* SU2:fix* IA25:fix* RW25:fix* KAIK:dest MA25:fix*');
+    });
+
     it('the kind of procedure is saved and reloaded (by position)', async () => {
         const p = make([{ id: 'KLKR', type: 'dep' }, { id: 'ST1', type: 'fix', proc: 'STAR' }, { id: 'KAIK', type: 'dest' }]);
         p._coords = { KLKR: { lat: 34.7, lon: -80.8 }, ST1: { lat: 33.8, lon: -81.4 }, KAIK: { lat: 33.6, lon: -81.7 } };
