@@ -19,7 +19,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { gphForPowerPct } from '../../web/shared/planning/index.js';
+import { gphForPowerPct, RoutePlanner } from '../../web/shared/planning/index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(__dirname, '../../web/cockpit/route-table.js'), 'utf8');
@@ -125,6 +125,7 @@ function makeTable(waypoints, cruisePower) {
 function run(cruisePower, opts = {}) {
     installGlobals(opts);
     const wps = makeRoute();
+    if (opts.plannedPwr) wps.forEach((w) => w._segments?.forEach((s) => { if (s.phase === 'CRZ') s.percent_power = opts.plannedPwr; }));
     makeTable(wps, cruisePower)._computeEnroute(0);
     // gph actually applied to a pure-CRZ segment (leg 2 is 100% cruise).
     const seg = wps[2]._segments[0];
@@ -164,7 +165,7 @@ describe('_computeEnroute — cruise power override at the CONFIGURED power', ()
     it('follows performance.cruise_pwr_pct rather than a hardcoded 65', () => {
         // Reconfigure the aircraft to cruise at 70%: now 70% is the no-op and 65%
         // becomes an ordinary selection that must take its measured band value.
-        const opts = { perfOverrides: { cruise_pwr_pct: 70 } };
+        const opts = { perfOverrides: { cruise_pwr_pct: 70 }, plannedPwr: 70 };
         const base = run(null, opts);
         const at70 = run(70, opts);
         const at65 = run(65, opts);
@@ -174,6 +175,55 @@ describe('_computeEnroute — cruise power override at the CONFIGURED power', ()
         // 65 -> nearest band by pct_mid is the 61-65 band (pct_mid 63) -> 8.1
         expect(at65.appliedGph).toBeCloseTo(8.1, 6);
         expect(at65.profile).not.toEqual(base.profile);
+    });
+});
+
+// ── The header and the rows agree whatever power the route was planned at ────
+// Tablet, 2026-12-29: planned at 75%, header 65%, rows 75%. Planned with the real
+// planner: only the cruise power differs between these plans.
+describe('_computeEnroute — %PWR on a route planned at another power', () => {
+    globalThis.wireTap = () => {}; globalThis.DiagLog = () => {};
+    const RoutePlannerPanel = new Function(readFileSync(join(__dirname, '../../web/cockpit/route-planner-panel.js'), 'utf8') + '\nreturn RoutePlannerPanel;')();
+    afterEach(() => { delete globalThis.RoutePlannerPanel; });
+
+    function planned(planPwr, header, withPanel = true) {
+        installGlobals();
+        if (withPanel) globalThis.RoutePlannerPanel = RoutePlannerPanel;
+        CockpitConfig.aircraftRaw = { performance: REAL_PERF };
+        const pts = [
+            { icao: 'KLKR', id: 'KLKR', type: 'APT', lat: 34.72, lon: -80.85 },
+            { icao: 'GSO', id: 'GSO', type: 'VOR', lat: 36.05, lon: -79.94 },
+            { icao: 'LYH', id: 'LYH', type: 'VOR', lat: 37.25, lon: -79.24 },
+            { icao: 'KLWA', id: 'KLWA', type: 'APT', lat: 38.10, lon: -78.80 },
+        ];
+        const plan = new RoutePlanner({ aero: {}, plans: {}, profiles: {}, weather: {}, network: {}, clock: {} })
+            .recomputeLegs({ waypoints: pts, destination: 'KLWA' }, RoutePlannerPanel.prototype._profileForPower.call({}, planPwr),
+                { cruiseAltFt: 6000, pctPower: planPwr });
+        const wps = pts.map((w, i) => (i ? { ...w, _legDist: plan.legs[i - 1].distNm, _segments: plan.legs[i - 1].segments } : { ...w }));
+        makeTable(wps, header)._computeEnroute(0);
+        const crz = wps.flatMap((w) => (w._segments || []).filter((x) => x.phase === 'CRZ'));
+        return { wps, pwr: [...new Set(crz.map((x) => x._pwr))], row: wps[2]._pwr,
+                 gph: crz.map((x) => x._fuel / (x._ete / 60)), rem: wps[3]._fuelRem, ete: wps.slice(1).map((w) => w._ete) };
+    }
+
+    it.each([55, 60, 65, 70, 75])('planned at %i%%: every cruise row shows the power in the header', (planPwr) => {
+        for (const header of [55, 65, 75]) {
+            const t = planned(planPwr, header);
+            expect(t.pwr).toEqual([header]);
+            expect(t.row).toBe(header);
+        }
+        expect(planned(planPwr, null).pwr).toEqual([planPwr]);       // no selection: as planned
+    });
+
+    it.each([55, 75])('65%% over a route planned at %i%% gives the figures of a route planned at 65%%', (planPwr) => {
+        const at65 = planned(65, null), t = planned(planPwr, 65);
+        t.gph.forEach((g) => expect(g).toBeCloseTo(8.4, 6));
+        t.ete.forEach((e, i) => expect(e).toBeCloseTo(at65.ete[i], 6));
+        expect(t.rem).toBeCloseTo(at65.rem, 6);
+    });
+
+    it('without the planner loaded, 65% is planned at the higher config burn, never the band median', () => {
+        planned(75, 65, false).gph.forEach((g) => expect(g).toBeCloseTo(REAL_PERF.cruise_gph, 6));
     });
 });
 

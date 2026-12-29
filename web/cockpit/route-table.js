@@ -1567,15 +1567,16 @@ class RouteTable {
 
         // Cruise power override from user selection.
         //
-        // Selecting the aircraft's own configured cruise power must be IDENTICAL
-        // to selecting nothing — same burn, same TAS, same ETE, same REM. The plan's
-        // CRZ segments were already built at that power (8.4 gph, the p85 of the 65%
-        // cruise distribution — see RoutePlannerPanel.CRUISE_GPH_AT_CONFIGURED_POWER),
-        // so the override is collapsed to null here and the whole CRZ override block
-        // below becomes a no-op. That makes the equality exact by construction rather
-        // than by a fifth hand-maintained copy of the 8.4 constant.
+        // Selecting the aircraft's own configured cruise power must give the same
+        // figures as a route planned at it -- same burn, TAS, ETE and REM:
+        //  - CRZ segments already planned at that power are left alone (8.4 gph, the
+        //    p85 of the 65% cruise distribution), exactly equal by construction;
+        //  - segments planned at another power (75% in the planner) take that burn at
+        //    the planned TAS: the planner uses the configured cruise speed at every
+        //    power. Until v13.83 they were left alone too, so the header said 65%
+        //    over 75% rows (and a 55% plan kept its lower burn under a 65% header).
         //
-        // The override is ALSO collapsed to null when the band table can give no
+        // The override is collapsed to null when the band table can give no
         // answer for the selected power. The override does more than set burn — it
         // rescales TAS, and therefore ETE — so half-applying it (new speed, planned
         // burn) shows LESS fuel used over the same distance. Either the whole
@@ -1585,12 +1586,17 @@ class RouteTable {
             && Number(cruisePwrOverrideRaw) === Number(cfgCruisePwr);
         // Measured burn for the selected power, looked up once per compute rather
         // than per segment.
-        const overrideBandGph = (cruisePwrOverrideRaw != null && !atConfiguredCruise)
-            ? this._cruiseBandGph(cruisePwrOverrideRaw)
-            : null;
-        const cruisePwrOverride = (atConfiguredCruise || overrideBandGph == null)
-            ? null
-            : cruisePwrOverrideRaw;
+        const bandGph = cruisePwrOverrideRaw != null ? this._cruiseBandGph(cruisePwrOverrideRaw) : null;
+        // At the configured power: the planner's p85 figure, never the band's median.
+        const overrideBandGph = (bandGph != null && atConfiguredCruise)
+            ? Math.max(bandGph, typeof RoutePlannerPanel !== 'undefined'
+                ? RoutePlannerPanel.CRUISE_GPH_AT_CONFIGURED_POWER : cfgGph)
+            : bandGph;
+        const cruisePwrOverride = overrideBandGph == null ? null : cruisePwrOverrideRaw;
+        // Whether the selection changes a CRZ row planned at plannedPwr, and its TAS factor.
+        const changesPlan = (plannedPwr) => !(atConfiguredCruise && Number(plannedPwr || cfgCruisePwr) === Number(cfgCruisePwr));
+        const tasFactor = (plannedPwr) => (atConfiguredCruise ? 1
+            : Math.sqrt(cruisePwrOverride / (plannedPwr || cfgCruisePwr || 65)));
 
         // Active leg's burn comes from measured fuel flow, not the planned %PWR
         // selection above (#114) — the pilot didn't choose a power setting for the
@@ -1698,18 +1704,17 @@ class RouteTable {
                     let segMp = seg.mp || phaseFallbackMp;
 
                     // Apply cruise power override to CRZ segments
-                    if (seg.phase === 'CRZ' && useCruisePwr) {
+                    if (seg.phase === 'CRZ' && useCruisePwr && changesPlan(seg.percent_power)) {
                         // Measured band burn. Non-null whenever cruisePwrOverride is
                         // set — the two are decided together above.
                         segGph = overrideBandGph;
-                        const origPwr = seg.percent_power || cfgCruisePwr || 65;
-                        const tasRatio = Math.sqrt(cruisePwrOverride / origPwr);
+                        const tasRatio = tasFactor(seg.percent_power);
                         segTas = (seg.tas || cfgCruiseSpeed) * tasRatio;
                         segGs = segTas + ((seg.gs || 0) - (seg.tas || cfgCruiseSpeed));
                         segPwr = cruisePwrOverride;
                         segRpm = cfgCruiseRpm;
                         segMp = this._mpFromPower(cruisePwrOverride, cfgCruiseRpm, maxRpm) || cfgCruiseMp;
-                        if (segGs > 0 && seg.dist > 0) {
+                        if (tasRatio !== 1 && segGs > 0 && seg.dist > 0) {      // same speed: the planned time
                             segEte = (seg.dist / segGs) * 60;
                         }
                     }
@@ -1736,7 +1741,7 @@ class RouteTable {
                 const displaySeg = segs.find(s => s.phase === wp._phase)
                                 || segs[segs.length - 1];
 
-                if (wp._phase === 'CRZ' && useCruisePwr) {
+                if (wp._phase === 'CRZ' && useCruisePwr && changesPlan(displaySeg.percent_power)) {
                     wp._pwr = cruisePwrOverride;
                     wp._rpm = cfgCruiseRpm;
                     wp._mp = this._mpFromPower(cruisePwrOverride, cfgCruiseRpm, maxRpm) || cfgCruiseMp;
@@ -1744,8 +1749,7 @@ class RouteTable {
                     // engine values. Burn was already accumulated per-segment above
                     // from overrideBandGph. The old `overrideGph` local computed the
                     // SFC formula and was never read — removed with the formula.)
-                    const origPwr = displaySeg.percent_power || cfgCruisePwr || 65;
-                    const tasRatio = Math.sqrt(cruisePwrOverride / origPwr);
+                    const tasRatio = tasFactor(displaySeg.percent_power);
                     wp._tas = Math.round((displaySeg.tas || cfgCruiseSpeed) * tasRatio);
                     wp._gs = (wp.active && gs > 30) ? gs : Math.round(wp._tas + ((displaySeg.gs || 0) - (displaySeg.tas || cfgCruiseSpeed)));
                 } else {
@@ -1844,13 +1848,13 @@ class RouteTable {
                 // Seg-less leg: measured band burn when a power is selected, else the
                 // config cruise gph (9.0 — the deliberately higher self-generated-row
                 // figure, unchanged).
-                const fallbackGph = cruisePwrOverride != null ? overrideBandGph : cfgGph;
+                const fallbackGph = (cruisePwrOverride != null && !atConfiguredCruise) ? overrideBandGph : cfgGph;
                 const fallbackSpeed = gs > 30 ? gs : cfgCruiseSpeed;
 
                 wp._tas = wp.tas || cfgCruiseSpeed;
                 wp._gs = (wp.active && gs > 30) ? gs : (wp.gs || fallbackSpeed);
                 wp._rpm = wp.rpm || cfgCruiseRpm;
-                wp._mp = cruisePwrOverride
+                wp._mp = (cruisePwrOverride && !atConfiguredCruise)
                     ? (this._mpFromPower(cruisePwrOverride, wp.rpm || cfgCruiseRpm, maxRpm) || cfgCruiseMp)
                     : (wp.mp || cfgCruiseMp);
                 wp._pwr = (useLiveGph && livePctPower != null)
