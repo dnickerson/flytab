@@ -107,7 +107,7 @@ Home server (:8090)  ──HTTP──▶  map tiles, approach plates, NASR, CIFP
 
 ### Backend (`engine-monitor/`)
 
-- `engine_monitor.py` (v3.5.0) — HTTP server + WebSocket on Pi, parses EDM serial data.
+- `engine_monitor.py` (v3.5.1) — HTTP server + WebSocket on Pi, parses EDM serial data. Capture files in `/opt/capture_v5` are on the SD card, outside the Stratux RAM overlay: they are fsynced about once a second (`FSYNC_INTERVAL_S`), and at the next capture start a power cut's leftovers are kept as `capture_orphan_<time>[_n].txt` / `flight_orphan_<time>[_n].csv` (counter suffix: no RTC, every boot has the same clock time). `/download/` serves only plain `stream_*`/`flight_*` files directly in that folder.
 - `data_simulator.py` — replays captured flight files as virtual serial for testing.
 
 #### Pi ↔ FlyTab contract version — bump discipline
