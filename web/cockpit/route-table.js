@@ -1267,16 +1267,22 @@ class RouteTable {
             // Cruise segment (whatever distance remains)
             if (remainingDist > 0) {
                 const crzAlt = deferredDescent ? Math.max(prevAlt, wpAlt) : wpAlt;
-                const cruiseTime = cfgCruiseSpeed > 0 ? (remainingDist / cfgCruiseSpeed) * 60 : 0;
-                const cFuel = (cfgGph / 60) * cruiseTime;
+                // Level on an approach: the approach speed and power, as the planner does.
+                const ap = this._isApproachLeg(i);
+                const apPwr = Math.min(CockpitConfig.aircraft('performance.instrument_approach_pwr_pct') || 50, cfgCruisePwr ?? 100);
+                const crzSpeed = ap ? Math.min(CockpitConfig.aircraft('performance.instrument_approach_ias_kt') || 90, cfgCruiseSpeed) : cfgCruiseSpeed;
+                const crzGph = ap ? Math.max(descentGph, this._cruiseBandGph(apPwr) ?? 0) : cfgGph;
+                const cruiseTime = crzSpeed > 0 ? (remainingDist / crzSpeed) * 60 : 0;
+                const cFuel = (crzGph / 60) * cruiseTime;
                 segments.push({
                     phase: 'CRZ', altFrom: crzAlt, altTo: crzAlt,
                     dist: parseFloat(remainingDist.toFixed(1)),
-                    tas: Math.round(cfgCruiseSpeed), gs: Math.round(cfgCruiseSpeed),
-                    ete_min: cruiseTime, gph: parseFloat(cfgGph.toFixed(1)),
+                    tas: Math.round(crzSpeed), gs: Math.round(crzSpeed),
+                    ete_min: cruiseTime, gph: parseFloat(crzGph.toFixed(1)),
                     fuel: parseFloat(cFuel.toFixed(1)),
                     fuelRemaining: 0,
-                    rpm: cfgCruiseRpm, mp: cfgCruiseMp, percent_power: cfgCruisePwr,
+                    rpm: cfgCruiseRpm, percent_power: ap ? apPwr : cfgCruisePwr,
+                    mp: ap ? this._mpFromPower(apPwr, cfgCruiseRpm, CockpitConfig.aircraft('performance.max_rpm') ?? 2700) : cfgCruiseMp,
                 });
             }
 
@@ -1395,6 +1401,17 @@ class RouteTable {
             return FlyTabPlanning.gphForPowerPct(powerSettings, pct);
         }
         return null;
+    }
+
+    /**
+     * The leg into waypoint i is an instrument approach leg (the planner's rule in
+     * planning/planner/route-planner.js): approach fix to approach fix, or the
+     * runway fix to the airport. Flown at the approach speed and power.
+     */
+    _isApproachLeg(i) {
+        const ap = (w) => w?.proc === 'APPROACH' || w?.proc === true;
+        const a = this._waypoints[i - 1], b = this._waypoints[i];
+        return ap(a) && (ap(b) || (/^RW\d/i.test(a.icao || a.id || '') && b?.type === 'APT'));
     }
 
     /** The Direct-To leg's start (ActiveRoute), if it is for this route's active waypoint. */
@@ -1609,6 +1626,8 @@ class RouteTable {
         for (let i = this._activeIndex; i < this._waypoints.length; i++) {
             const wp = this._waypoints[i];
             const segs = wp._segments || [];
+            // %PWR is the cruise power: level on an approach stays at the planned approach power.
+            const useCruisePwr = cruisePwrOverride && !this._isApproachLeg(i);
 
             let legDist;
             if (i === this._activeIndex) {
@@ -1679,7 +1698,7 @@ class RouteTable {
                     let segMp = seg.mp || phaseFallbackMp;
 
                     // Apply cruise power override to CRZ segments
-                    if (seg.phase === 'CRZ' && cruisePwrOverride) {
+                    if (seg.phase === 'CRZ' && useCruisePwr) {
                         // Measured band burn. Non-null whenever cruisePwrOverride is
                         // set — the two are decided together above.
                         segGph = overrideBandGph;
@@ -1717,7 +1736,7 @@ class RouteTable {
                 const displaySeg = segs.find(s => s.phase === wp._phase)
                                 || segs[segs.length - 1];
 
-                if (wp._phase === 'CRZ' && cruisePwrOverride) {
+                if (wp._phase === 'CRZ' && useCruisePwr) {
                     wp._pwr = cruisePwrOverride;
                     wp._rpm = cfgCruiseRpm;
                     wp._mp = this._mpFromPower(cruisePwrOverride, cfgCruiseRpm, maxRpm) || cfgCruiseMp;

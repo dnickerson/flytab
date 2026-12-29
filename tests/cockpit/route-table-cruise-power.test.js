@@ -289,3 +289,45 @@ describe('_computeEnroute — cruise power override without band data', () => {
         expect(r.profile).toEqual(base.profile);
     });
 });
+
+// ── Instrument approach legs keep the approach power (Dana, 2026-12-29) ─────
+describe('%PWR on a route with an approach', () => {
+    const A = (icao, legDist, segs, o = {}) => ({ icao, type: 'FIX', lat: 42.1, lon: -86.2, proc: 'APPROACH', _legDist: legDist, _segments: segs, ...o });
+    const lvl = (dist, alt) => ({ phase: 'CRZ', altFrom: alt, altTo: alt, gph: 6.9, tas: 93, gs: 93, dist, ete_min: dist / 93 * 60, percent_power: 50, rpm: 2390, mp: 16.7 });
+    const route = () => [
+        { icao: 'KC91', type: 'APT', lat: 41.99, lon: -86.13 },
+        A('HAPUR', 5, [crz(5)]),                          // into the first approach fix: en route
+        A('GIDPE', 9.1, [lvl(9.1, 2500)]),
+        A('MALLY', 6.5, [des(1), lvl(5.5, 2200)]),
+        A('RW28', 4.7, [des(4.7)]),
+        { icao: 'KBEH', type: 'APT', lat: 42.13, lon: -86.43, elev_ft: 649, _legDist: 0.6, _segments: [des(0.6)] },
+    ];
+
+    it('75% changes the leg to the first fix, not the level approach legs', () => {
+        for (const sel of [null, 55, 75]) {
+            installGlobals();
+            const wps = route();
+            makeTable(wps, sel)._computeEnroute(0);
+            expect(wps[1]._pwr).toBe(sel ?? 65);
+            expect(wps[2]).toMatchObject({ _phase: 'CRZ', _pwr: 50, _rpm: 2390, _mp: 16.7, _tas: 93 });
+            for (const s of [wps[2]._segments[0], wps[3]._segments[1]]) {
+                expect(s._pwr).toBe(50);
+                expect(s._fuel / (s._ete / 60)).toBeCloseTo(6.9, 6);
+            }
+        }
+    });
+
+    it('rows rebuilt after a route edit: level approach legs at 90 kt, 50%, 6.9 gph; en route unchanged', () => {
+        installGlobals();
+        const wps = route();
+        wps.forEach((w, i) => { if (i) { w._segments = []; w.alt = 2500; } });
+        const rt = makeTable(wps, 75);
+        rt._trip = { cruise_altitude: 2500 };
+        rt._buildMissingSegments();
+        const c = (i) => wps[i]._segments.find((s) => s.phase === 'CRZ');
+        expect(c(2)).toMatchObject({ percent_power: 50, gph: 6.9, tas: 90, mp: 16.8 });
+        expect(c(2).ete_min).toBeCloseTo(9.1 / 90 * 60, 6);
+        rt._computeEnroute(0);
+        expect(wps[2]._pwr).toBe(50);
+    });
+});

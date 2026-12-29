@@ -868,6 +868,16 @@ class RoutePlannerPanel {
             ? Math.max(entry.gph, RoutePlannerPanel.CRUISE_GPH_AT_CONFIGURED_POWER)
             : entry.gph;
 
+        // Level on an instrument approach (Dana, 2026-12-29: 50% or lower, not the
+        // cruise power). Burn: the measured descent p85 (6.9 gph, at 50%), not the
+        // band table's 46-50% figure, which is interpolated (no logged samples).
+        const apPct = RoutePlannerPanel.approachPwr(perf?.instrument_approach_pwr_pct);
+        const apBand = powerSettings.reduce((best, s) =>
+            Math.abs(s.pct - apPct) < Math.abs(best.pct - apPct) ? s : best);
+        const approachPower = apPct < entry.pct
+            ? { percent_power: apPct, gph: Math.max(perf?.descent_gph ?? 6.9, apBand.gph), rpm: apBand.rpm, mp: apBand.mp }
+            : {};
+
         return {
             id: 'rv9a-default', model: 'RV-9A',
             cruise_ktas:                entry.tas_kt,
@@ -903,8 +913,9 @@ class RoutePlannerPanel {
                            rpm: perf?.descent_rpm, mp: perf?.descent_mp,
                            percent_power: perf?.descent_pwr_pct },
                 // Instrument approach speed: approach legs are timed at it
-                // (Configuration -> Aircraft; 90 or 120 KIAS for this pilot).
-                approach: { ias_kt: RoutePlannerPanel.approachIas(perf?.instrument_approach_ias_kt) },
+                // (Configuration -> Aircraft; 90 or 120 KIAS for this pilot), and
+                // flown level at the approach power, never above the selected cruise.
+                approach: { ias_kt: RoutePlannerPanel.approachIas(perf?.instrument_approach_ias_kt), ...approachPower },
             },
         };
     }
@@ -3095,6 +3106,12 @@ class RoutePlannerPanel {
         const n = (v == null || v === '') ? NaN : Number(v);
         if (!Number.isFinite(n) || n <= 0) return 90;
         return Math.min(160, Math.max(60, n));
+    }
+    /** Power (%) held level on an instrument approach: missing or not a positive number -> 50; clamped to 40-75. */
+    static approachPwr(v) {
+        const n = (v == null || v === '') ? NaN : Number(v);
+        if (!Number.isFinite(n) || n <= 0) return 50;
+        return Math.min(75, Math.max(40, n));
     }
     /** Longest wait for a field-elevation lookup in _pillsToWaypoints (IDB can hang, see CLAUDE.md). */
     static ELEV_LOOKUP_MS = 1000;
