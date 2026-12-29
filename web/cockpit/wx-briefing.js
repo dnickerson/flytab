@@ -1138,7 +1138,11 @@ class WxBriefing {
         const dest = plan.flight_plan?.destination || plan.destination;
         // Extract ICAO codes from waypoints (same structure used by approach charts)
         const wps = plan.waypoints || [];
-        const icaos = wps.map(wp => wp.icao).filter(id => id && /^[A-Z]{3,4}$/.test(id));
+        // An id with a digit is an airport (KC91, KT73) or a fix (RW28, CF123): airports
+        // only. Until v13.84 every one was dropped, so their NOTAMs were never asked
+        // for and nothing said so.
+        const icaos = wps.filter(wp => wp.icao && (/^[A-Z]{3,4}$/.test(wp.icao)
+            || (/^[A-Z0-9]{3,4}$/.test(wp.icao) && (wp.type === 'APT' || wp.icao === dep || wp.icao === dest)))).map(wp => wp.icao);
         if (icaos.length) {
             // Guard: if waypoints were stored destination-first (e.g. reversed route
             // saved in an older session), the sort would put destination at the top.
@@ -1148,6 +1152,8 @@ class WxBriefing {
             }
             // Ensure destination appears last — flight plans often store only
             // intermediate waypoints, leaving the destination out of plan.waypoints.
+            // The same for the departure: left out, its NOTAMs were never asked for.
+            if (dep && !icaos.includes(dep)) icaos.unshift(dep);
             if (dest && dest !== dep && !icaos.includes(dest)) icaos.push(dest);
             return icaos;
         }
@@ -2300,6 +2306,21 @@ class WxBriefing {
         return true;
     }
 
+    /**
+     * The FAA's location id for a station: KC91 -> C91. FlyTab's K in front of an id
+     * with a digit is its own (NASR bundle), not an ICAO code, and the FAA has no NOTAMs under it.
+     */
+    static _notamLocation(st) { return /^K(?=.*\d)[A-Z0-9]{3}$/.test(st) ? st.slice(1) : st; }
+
+    /**
+     * One NOTAM's identity, to show it once. The number alone is not one: numbers
+     * run per issuing office, so two airports' 12/045 are different NOTAMs (the
+     * second was dropped until v13.84).
+     */
+    static _notamKey(n) {
+        return n.number ? [n.accountId || '', n.location || '', n.number].join('|').toUpperCase() : (n.id || n.text || '');
+    }
+
     /** The route's stations, once each (a round trip lists the departure twice). */
     _notamStations() { return [...new Set(this._getStationList())]; }
 
@@ -2370,7 +2391,7 @@ class WxBriefing {
         let fetched = new Set(), notams = [], err = null;
         try {
             const base = CockpitConfig.notamBase || Settings.workerBase || 'https://www.flywhere.app/api';
-            const url  = `${base}/notams?location=${stations.join(',')}`;
+            const url  = `${base}/notams?location=${stations.map(WxBriefing._notamLocation).join(',')}`;
             const resp = await fetch(url, { signal: AbortSignal.timeout(30000) });
             if (!resp.ok) {
                 let errMsg = `NOTAM fetch failed (${resp.status})`;
@@ -2382,7 +2403,7 @@ class WxBriefing {
             // not answer for. (flywhere's route does not: there a station that
             // failed reads as having none -- the tablet uses the proxy.)
             const failed = new Set((Array.isArray(data.failed) ? data.failed : []).map(x => String(x).toUpperCase()));
-            fetched = new Set(stations.filter(st => !failed.has(st)));
+            fetched = new Set(stations.filter(st => !failed.has(WxBriefing._notamLocation(st))));
             if (!fetched.size) throw new Error(`NOTAMs not fetched for ${stations.join(', ')}`);
             const features = data.features || [];
 
@@ -2398,9 +2419,9 @@ class WxBriefing {
             const seen = new Set();
             for (const feature of features) {
                 const n = feature.properties?.coreNOTAMData?.notam || {};
-                const num = n.number || '';
-                if (seen.has(num)) continue;
-                seen.add(num);
+                const key = WxBriefing._notamKey(n);
+                if (seen.has(key)) continue;
+                seen.add(key);
                 // n.location is the 3-letter FAA id (e.g. LKR); map back to ICAO
                 const nLoc = (n.location || '').toUpperCase();
                 const loc = stations.find(s => s === nLoc || s === 'K' + nLoc) || fallback;
@@ -2485,9 +2506,9 @@ class WxBriefing {
             const seen = new Set();
             for (const feature of features) {
                 const n = feature.properties?.coreNOTAMData?.notam || {};
-                const num = n.number || n.id || '';
-                if (seen.has(num)) continue;
-                seen.add(num);
+                const key = WxBriefing._notamKey(n);
+                if (seen.has(key)) continue;
+                seen.add(key);
 
                 // Skip cancellations — they remove a restriction, not add one
                 if (n.type === 'C' || /\bNOTAMC\b/.test(n.text || '')) continue;
