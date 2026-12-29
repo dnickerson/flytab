@@ -213,7 +213,7 @@ describe('the MOA method (2026-10-18): Leaflet polygon click, the app tap path u
     it('the app tap path and its guards are main\'s: no popup closing or overlay changes in this branch', () => {
         const src = read('web/cockpit/vector-map-layers.js');
         expect(src).not.toMatch(/_openTapPopup|_closeTapPopup|_tapPopupShown|closeOnClick: false/);
-        expect(read('web/shared/tap-utils.js')).toMatch(/const MAP_OVERLAY_SELECTORS = \['\.leaflet-popup', '\.airspace-alert-popup'\];/);
+        expect(read('web/shared/tap-utils.js')).toMatch(/const MAP_OVERLAY_SELECTORS = \['\.leaflet-popup', '\.airspace-alert-popup', '\.fr-bar'\];/);
     });
 });
 

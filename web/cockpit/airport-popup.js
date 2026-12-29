@@ -32,6 +32,12 @@ class AirportPopup {
         this._notes = null;             // AirportNoteEditor: the MY NOTES box at the bottom of INFO (airport-notes.js)
         this._notesScrollTimer = null;  // second "bring the notes into view" after the on-screen keyboard opens
         this._notesVv = null;           // visualViewport resize listener of the notes box (keyboard closed without blur)
+        // Flight replay (flight-replay.js): fn(icao) -> null (no replay on the map) or { atMs, metar, loading }.
+        this._replayWx = null;
+        this._replayIcao = null;        // the open panel shows recorded weather for this airport (null: live)
+        this._replayShown = null;       // _replayKey() of what the recorded WX pane shows
+        this._showSeq = 0;              // each show() call; a live show() still waiting on the cache
+        this._replaySeq = 0;            // ... does not draw over a recorded show() made after it
     }
 
     /**
@@ -117,6 +123,17 @@ class AirportPopup {
      * @param {Object} airport — airport object from NASR bundle
      */
     async show(airport) {
+        const seq = ++this._showSeq;
+        // A flight replay on the map: the recorded METAR at the replay's moment, nothing live.
+        const r = this._replayWxFor(airport?.icao);
+        if (r) {
+            this._replaySeq = seq;
+            this._showReplay(airport, r);
+            return;
+        }
+        this._replayIcao = null;
+        this._replayShown = null;
+
         this._stopFisbListener();
         this._stopInternetMetarListener();
         this._stopNetworkListener();
@@ -132,6 +149,8 @@ class AirportPopup {
             cachedTaf = cached?.taf?.raw || null;     // a cached TAF counts even without a cached METAR
             cachedTafAt = cached?.taf?.fetched_at || cached?.fetched_at || null;
         } catch (_) {}
+        // A replay started (setReplayWx) or a recorded panel opened while this one waited on the cache.
+        if (this._replaySeq > seq) return;
 
         // Internet METARs (pre-flight, online) — better than plan cache
         if (this._vectorLayers) {
@@ -183,6 +202,147 @@ class AirportPopup {
         if (AirportPopup._mayFetchInternet()) this._fetchInternetTaf(airport.icao);
         // Opened offline (in flight, or before NetworkMode's first probe): ask once the app is online.
         this._startNetworkListener(airport);
+    }
+
+    // ========== Flight replay: recorded weather ==========
+
+    /**
+     * Set by FlightReplay on start (fn) and cleared in its teardown (null); a panel open live closes when
+     * fn is set. fn(icao) returns null when no replay holds the map, else { atMs, metar, loading, none }:
+     * atMs the replay's moment; metar the recorded report in effect then ({ ms, icao, raw, observedAt,
+     * cat, decoded }, flight-replay-layers.js) or null; loading true until the recorded files have
+     * loaded; none true when no recorded weather was loaded at all (WEATHER NONE).
+     */
+    setReplayWx(fn) {
+        this._replayWx = typeof fn === 'function' ? fn : null;
+        if (!this._replayWx) return;
+        // A replay holds the map from now on: nothing live stays up or opens later (spec 5a). A live
+        // show() still waiting on the cache returns (its seq is below this one); a panel or popup open
+        // live closes, which also stops its FIS-B, internet-METAR and network listeners.
+        this._replaySeq = ++this._showSeq;
+        if (!this._replayIcao && (this._panelOpen || this._popup)) this.close();
+    }
+
+    /** The hook's answer for icao, or null: no hook, no replay, a malformed answer, or the hook threw. */
+    _replayWxFor(icao) {
+        const fn = this._replayWx;
+        if (!fn) return null;
+        try {
+            const r = fn(icao);
+            return (r && typeof r === 'object' && Number.isFinite(r.atMs)) ? r : null;
+        } catch (err) {
+            console.warn('AirportPopup: replay weather hook failed', err);
+            return null;
+        }
+    }
+
+    /**
+     * show() during a replay: the panel (or Leaflet popup) with the recorded METAR. Stops whatever a
+     * previous show() started and starts nothing live: no cache, internet METAR, FIS-B, TAF fetch or
+     * listeners. _currentIcao stays null, so a TAF fetch still in flight from a live open is not put in.
+     */
+    _showReplay(airport, r) {
+        this._stopFisbListener();
+        this._stopInternetMetarListener();
+        this._stopNetworkListener();
+        this._taf = null;
+        const wx = AirportPopup._recordedWx(r, airport.icao);
+        if (this._panel) {
+            this._showPanel(airport, wx);
+        } else {
+            this._showLeafletPopup(airport, wx);
+        }
+        this._replayIcao = airport.icao;
+        this._replayShown = AirportPopup._replayKey(r);
+    }
+
+    /**
+     * What decides a re-render of the recorded WX pane: the report in effect, the load state and the
+     * minute shown (the heading's time and the age). 'none': no replay any more (hook null).
+     */
+    static _replayKey(r) {
+        if (!r) return 'none';
+        const ms = r.metar && Number.isFinite(r.metar.ms) ? r.metar.ms : null;
+        return `${ms}|${r.loading ? 1 : 0}|${r.none ? 1 : 0}|${Math.floor(r.atMs / 60000)}`;
+    }
+
+    /** "HH:MMZ" of an epoch ms. */
+    static _hhmmZ(ms) {
+        const d = new Date(ms);
+        return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}Z`;
+    }
+
+    /**
+     * The wx object for a recorded METAR (source 'recorded', nowMs the replay's moment, no TAF). The
+     * decoded fields are rebuilt by type: numbers only finite numbers, flags only true, observed_at only a
+     * parseable time, the category only VFR / MVFR / IFR / LIFR. The recorded file may hold any short
+     * string in a field (FlightReplayLayers._field), and WindCompass puts wind speed and gust in HTML.
+     */
+    static _recordedWx(r, icao) {
+        const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+        const m = (r.metar && typeof r.metar === 'object') ? r.metar : null;
+        let metar = null;
+        if (m) {
+            const d = (m.decoded && typeof m.decoded === 'object') ? m.decoded : {};
+            const obs = (typeof d.observed_at === 'string' && Number.isFinite(Date.parse(d.observed_at))) ? d.observed_at : null;
+            const cat = ['VFR', 'MVFR', 'IFR', 'LIFR'].includes(d.flight_category) ? d.flight_category : null;
+            metar = {
+                raw: typeof m.raw === 'string' ? m.raw : '',
+                decoded: {
+                    wind_dir: num(d.wind_dir), wind_speed: num(d.wind_speed), wind_gust: num(d.wind_gust),
+                    wind_variable: d.wind_variable === true,
+                    visibility_sm: num(d.visibility_sm), visibility_plus: d.visibility_plus === true,
+                    ceiling_ft: num(d.ceiling_ft), temp_c: num(d.temp_c), dewpoint_c: num(d.dewpoint_c),
+                    altimeter: num(d.altimeter), observed_at: obs, flight_category: cat,
+                },
+                fetched_at: Number.isFinite(m.ms) ? new Date(m.ms).toISOString() : null,
+            };
+        }
+        return { metar, taf: null, source: 'recorded', nowMs: r.atMs, recorded: { icao, loading: !!r.loading, none: !r.loading && r.none === true } };
+    }
+
+    /**
+     * WX pane of a recorded panel with no METAR to show: still loading, no recorded weather loaded at all
+     * (WEATHER NONE), or none from this station received by then.
+     */
+    _recordedEmptyHtml(wx) {
+        const esc = AirportPopup._esc;
+        const at = AirportPopup._hhmmZ(wx.nowMs);
+        const msg = wx.recorded?.loading ? 'Recorded weather is loading…'
+            : wx.recorded?.none ? 'No recorded weather for this flight.'
+                : `No METAR from ${esc(wx.recorded?.icao)} received by ${at} on this flight.`;
+        return `<div class="popup-section popup-wx-section popup-wx-recorded">
+            <div class="wx-recorded-hdr">RECORDED · METAR in effect at ${at}</div>
+            <div class="wx-time"><span>${msg}</span></div>
+        </div>`;
+    }
+
+    /**
+     * From FlightReplay on every moment change and when its recorded files have loaded. A panel showing
+     * recorded weather re-renders its WX pane (and the WIND tab's wind) when the report in effect, the
+     * load state or the minute shown changed; otherwise the DOM is not touched. With no replay any more
+     * (hook null), the recorded METAR is taken off the pane.
+     */
+    replayMomentChanged() {
+        if (!this._replayIcao || !this._panel || !this._panelOpen) return;
+        const r = this._replayWxFor(this._replayIcao);
+        const key = AirportPopup._replayKey(r);
+        if (key === this._replayShown) return;
+        const pane = this._panel.querySelector('.apt-tab-pane[data-pane="wx"]');
+        if (!pane) return;
+        const wx = r ? AirportPopup._recordedWx(r, this._replayIcao) : null;
+        pane.innerHTML = this._wxPaneHtml(wx) || AirportPopup.NO_WX_HTML;
+        this._updateWindCompass(wx || { metar: null, taf: null });
+        this._replayShown = key;
+    }
+
+    /** From FlightReplay's teardown (any exit): a panel showing recorded weather closes. */
+    replayEnded() {
+        if (!this._replayIcao) return;
+        const open = this._panelOpen || !!this._popup;
+        this._replayIcao = null;
+        this._replayShown = null;
+        if (open) this.close();
     }
 
     /**
@@ -355,8 +515,7 @@ class AirportPopup {
             const action = chip.dataset.action;
             wireTap(chip, () => {
                 if (action === 'direct-to' && this._onDirectTo) {
-                    this._onDirectTo(airport);
-                    this.close();
+                    if (this._directTo(airport)) this.close();
                 } else if (action === 'plates' && this._approachCharts) {
                     this._approachCharts.showForAirport(airport.icao);
                     this.close();
@@ -1089,7 +1248,24 @@ class AirportPopup {
      * airport (the nearest marker wins), so the TFR popup never did; here the
      * airport panel says it.
      */
+    /** True while a flight replay holds the map (CockpitMap.isDebriefing). */
+    static _replayOn() {
+        try { return !!window.app?.cockpitMap?.isDebriefing?.(); } catch (_) { return false; }
+    }
+
+    /**
+     * Direct-To from a panel or popup. Not during a flight replay: it would change the live plan from
+     * inside the debrief (the buttons are hidden then by CSS, body.debrief-replay). True if it went.
+     */
+    _directTo(target) {
+        if (AirportPopup._replayOn() || !this._onDirectTo) return false;
+        this._onDirectTo(target);
+        return true;
+    }
+
     _tfrBlockHtml(apt) {
+        // A flight replay shows no TFR of today's (the map and the airspace popup hide them too).
+        if (AirportPopup._replayOn()) return '';
         const client = window.app?.faaTfr;
         if (!client || !Number.isFinite(apt?.lat) || !Number.isFinite(apt?.lon)) return '';
         let near = [];
@@ -1485,8 +1661,7 @@ class AirportPopup {
                 const action = btn.dataset.action;
                 wireTap(btn, () => {
                     if (action === 'direct-to' && this._onDirectTo) {
-                        this._onDirectTo({ icao: nav.id, name: nav.name, lat: nav.lat, lon: nav.lon });
-                        this.close();
+                        if (this._directTo({ icao: nav.id, name: nav.name, lat: nav.lat, lon: nav.lon })) this.close();
                     }
                     if (action === 'close') {
                         this.close();
@@ -1513,6 +1688,8 @@ class AirportPopup {
         this._stopFisbListener();
         this._stopInternetMetarListener();
         this._stopNetworkListener();
+        this._replayIcao = null;
+        this._replayShown = null;
     }
 
     // ========== HTML Building ==========
@@ -2132,7 +2309,8 @@ class AirportPopup {
             const mm = String(dt.getUTCMinutes()).padStart(2, '0');
             timeStr = `${day} ${mon} ${hh}:${mm}Z`;
 
-            const ageMin = Math.round((Date.now() - dt.getTime()) / 60000);
+            // nowMs: a replay's moment (recorded METAR); live weather has none.
+            const ageMin = Math.round(((wx.nowMs ?? Date.now()) - dt.getTime()) / 60000);
             if (ageMin < 60) ageStr = `(${ageMin}m ago)`;
             else ageStr = `(${Math.floor(ageMin / 60)}h ${ageMin % 60}m ago)`;
             ageStale = ageMin > 75; // FAA METAR cycle is 60min; flag at 75min
@@ -2229,7 +2407,12 @@ class AirportPopup {
             : '';
 
         // Source label
-        const source = wx.source === 'fisb' ? 'FIS-B' : wx.source === 'internet' ? 'INTERNET' : 'PLAN';
+        const source = wx.source === 'fisb' ? 'FIS-B' : wx.source === 'internet' ? 'INTERNET'
+            : wx.source === 'recorded' ? 'RECORDED' : 'PLAN';
+        // A replay's recorded METAR: which moment it is in effect at (the replay's, in UTC).
+        const recordedHdr = wx.source === 'recorded'
+            ? `<div class="wx-recorded-hdr">RECORDED · METAR in effect at ${AirportPopup._hhmmZ(wx.nowMs)}</div>`
+            : '';
 
         // SPECI highlight
         const isSpeci = raw.startsWith('SPECI') || wx.is_speci;
@@ -2241,7 +2424,7 @@ class AirportPopup {
             ? `<div class="wx-row"><div class="wx-row-lbl">WIND</div><div class="wx-row-val">${AirportPopup._esc(windStr)}</div></div>`
             : '';
 
-        return `<div class="popup-section popup-wx-section${speciClass}">
+        return `<div class="popup-section popup-wx-section${speciClass}">${recordedHdr}
             <div class="wx-card-hdr apt-wx-cat-${catKey}">
                 <span class="wx-cat-dot" aria-hidden="true"></span>
                 <span class="wx-cat-name">${AirportPopup._esc(cat)}</span>
@@ -2342,8 +2525,7 @@ class AirportPopup {
                     this.close();
                 }
                 if (action === 'direct-to' && this._onDirectTo) {
-                    this._onDirectTo(airport);
-                    this.close();
+                    if (this._directTo(airport)) this.close();
                 }
                 if (action === 'craft' && this._ifrClearance) {
                     this._ifrClearance.show(null, airport, window.app?.stratuxClient?.situation);
@@ -2374,6 +2556,7 @@ class AirportPopup {
      */
     _wxPaneHtml(wx) {
         if (!wx) return '';
+        if (wx.source === 'recorded' && !wx.metar) return this._recordedEmptyHtml(wx);
         if (wx.metar) {
             const html = this._weatherHtml(wx);
             if (html) return html;

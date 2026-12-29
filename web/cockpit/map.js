@@ -81,6 +81,7 @@ class InetRadarSource {
                 minNativeZoom: 6,   // IEM returns "Zoom Level Not Supported" below z6
                 maxZoom: 14,
                 zIndex: 195,        // above chart rasters (100/110), below live radar (200)
+                className: 'live-radar-tiles',
                 updateWhenZooming: false,
                 attribution: 'NEXRAD © Iowa State Mesonet',
             });
@@ -337,6 +338,8 @@ class CockpitMap {
     }
 
     destroy() {
+        this._abortDebrief();
+        this._removeDebriefListener();
         if (this._onNotamTfrs) {
             document.removeEventListener('notam:tfrs', this._onNotamTfrs);
             document.removeEventListener('notam:tfrs-apt', this._onNotamTfrs);
@@ -633,7 +636,8 @@ class CockpitMap {
                 : (entry.status === 'upcoming' || entry.status === 'ended')
                     ? { color: stroke, weight: 2.5, opacity: 0.9, fillColor: stroke, fillOpacity: 0.06, dashArray: '8,6' }
                     : { color: stroke, weight: 2.5, opacity: 1, fillColor: stroke, fillOpacity: 0.12 };
-            const poly = L.polygon(entry.area.polygon, { ...style, interactive: true, bubblingMouseEvents: false });
+            // live-adv: today's TFRs are hidden by CSS during a flight replay.
+            const poly = L.polygon(entry.area.polygon, { ...style, interactive: true, bubblingMouseEvents: false, className: 'live-adv' });
             // The airspace popup's tap path (VectorMapLayers): it lists this TFR with
             // whatever other airspace is at the spot.
             poly.on('click', (ev) => this._vectorLayers?._onAirspaceClick?.(ev));
@@ -654,7 +658,8 @@ class CockpitMap {
 
     /** TFR areas drawn at this point, for the airspace popup: [{ kind: 'tfr', rec }]. */
     tfrAreasAt(lat, lon) {
-        if (!this._showTfrs || typeof GeoUtils === 'undefined') return [];
+        // A flight replay hides today's TFRs: the popup does not list them either.
+        if (!this._showTfrs || typeof GeoUtils === 'undefined' || this.isDebriefing()) return [];
         return this._faaTfrEntries
             .filter(({ entry }) => GeoUtils.pointInPolygon(lat, lon, entry.area.polygon))
             .map(({ entry }) => ({ kind: 'tfr', rec: { ...entry.area, tfr: entry.tfr, status: entry.status, fetchedAt: entry.fetchedAt } }));
@@ -709,6 +714,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         } else if (shape.radiusNm != null && shape.lat != null && shape.lon != null) {
             layer = L.circle([shape.lat, shape.lon], {
@@ -716,6 +722,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
 
@@ -753,6 +760,7 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
         // Circle from radius
@@ -762,12 +770,13 @@ class CockpitMap {
                 color: stroke, fillColor: fill,
                 weight, opacity: 1, fillOpacity: 0.2,
                 dashArray: '6,4',
+                className: 'live-adv',   // today's TFR: hidden by CSS during a flight replay
             });
         }
         // Point marker (no geometry — just a flag at the location)
         else if (notam.lat && notam.lon) {
             const icon = L.divIcon({
-                className: 'tfr-icon',
+                className: 'tfr-icon live-adv',
                 html: `<div style="background:#dc2626;color:#fff;font-size:10px;font-weight:700;padding:2px 5px;border-radius:3px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.5)">TFR</div>`,
                 iconAnchor: [15, 10],
             });
@@ -814,7 +823,7 @@ class CockpitMap {
         </svg>`;
 
         const icon = L.divIcon({
-            className: 'pirep-icon',
+            className: 'pirep-icon live-adv',
             html: svg,
             iconSize: [size, size],
             iconAnchor: [size / 2, size / 2],
@@ -896,6 +905,7 @@ class CockpitMap {
                     minNativeZoom: 6,
                     maxZoom: 14,
                     zIndex: 200,  // above chart rasters (100/110) — see _setupLayers
+                    className: 'live-radar-tiles',
                     updateWhenZooming: false,
                     attribution: 'NEXRAD © Iowa State Mesonet',
                 }
@@ -1101,6 +1111,27 @@ class CockpitMap {
     // ========== Own-ship ==========
 
     _updateOwnship(sit) {
+        // Debrief fail-safe (before the fix check): the aircraft is moving, so
+        // the replay must give the map back. Home/backup Stratux speed is ignored,
+        // except when the Home Stratux IP is the flight Stratux IP: then "home" is
+        // the aircraft, and ignoring its speed would keep a replay on in flight.
+        // Wrapped: this runs on every situation in flight and must never stop own-ship updating.
+        // If the home check fails, treat the speed as real (abort): the safe direction.
+        try {
+            if (Number.isFinite(sit?.ground_speed) && sit.ground_speed >= CockpitMap.DEBRIEF_GS_KT) {
+                let home = false;
+                try { home = !!window.app?.flightRecorder?.isOnHomeStratux?.() && !CockpitMap._homeIsFlightStratux(); }
+                catch (err) {
+                    try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `home check failed, treated as not home: ${err?.message || err}`); } catch (_) {}
+                }
+                if (!home) {
+                    this._lastFastGsAt = Date.now();
+                    if (this._debriefHold) this._abortDebrief();
+                }
+            }
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `fail-safe check failed: ${err?.message || err}`); } catch (_) {}
+        }
         // No marker without at least a 3D GPS solution (GpsFix, the same rule as
         // the Stratux status page's "GPS solution"). With no fix Stratux keeps
         // reporting its last position, and a receiver can report 0,0 -- either
@@ -1143,8 +1174,10 @@ class CockpitMap {
         // Continue panning on subsequent updates only if auto-pan is enabled.
         // Not while off screen: an animated pan ~10x a second redraws vector
         // layers for nobody (_onScreenChange re-centres on return).
-        if (isFirstFix && CockpitMap.offScreen()) this._firstPanPending = true;
-        if (isFirstFix && !CockpitMap.offScreen()) {
+        if (isFirstFix && (CockpitMap.offScreen() || this._debriefHold)) this._firstPanPending = true;
+        if (this._debriefHold) {
+            // Debrief: the replay owns the view; no pan (endDebrief runs a pending first-fix pan).
+        } else if (isFirstFix && !CockpitMap.offScreen()) {
             this.map.panTo(pos, { animate: false });
         } else if (this._autoPan && !this._followHold && !CockpitMap.offScreen()) {
             this._followOwnship(pos);
@@ -1423,8 +1456,164 @@ class CockpitMap {
         }, { capture: true, passive: true });
     }
 
+    // ========== Debrief hold (flight debrief replay) ==========
+
+    /**
+     * Why a debrief must not start, or null: 'flight' (recording, or own-ship moving in the last
+     * 5 s), 'engine' (a fresh engine reading at or above DEBRIEF_RPM), 'saving' (the recorder is
+     * still saving and renaming the last flight, or recovering one after a restart).
+     */
+    debriefBlocked() {
+        const rec = window.app?.flightRecorder;
+        if (rec?.recording) return 'flight';
+        if (Date.now() - (this._lastFastGsAt || 0) < CockpitMap.DEBRIEF_GS_FRESH_MS) return 'flight';
+        if (this._debriefEngineRunning()) return 'engine';
+        if (rec?.busy) return 'saving';
+        return null;
+    }
+
+    /**
+     * The engine is running: a FRESH reading (readingAge, as the recorder's auto-start uses) at or
+     * above DEBRIEF_RPM. Needs neither the recorder nor Stratux. A Pi repeating its last reading is
+     * not fresh. If the check throws, treat the engine as running (the safe direction).
+     */
+    _debriefEngineRunning() {
+        try {
+            const e = window.app?.engineClient;
+            const rpm = e?.lastData?.data?.RPM;
+            if (typeof rpm !== 'number' || !(rpm >= CockpitMap.DEBRIEF_RPM)) return false;
+            const age = e.readingAge ?? e.dataAge ?? Infinity;
+            return age < CockpitMap.DEBRIEF_ENGINE_FRESH_MS;
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `engine check failed, treated as running: ${err?.message || err}`); } catch (_) {}
+            return true;
+        }
+    }
+
+    /** The Home Stratux IP is the flight Stratux IP (so "home" is the aircraft). */
+    static _homeIsFlightStratux() {
+        if (typeof Settings === 'undefined') return false;
+        const home = String(Settings.homeStratuxIp ?? '').trim();
+        return !!home && home === String(Settings.stratuxIp ?? '').trim();
+    }
+
+    isDebriefing() { return !!this._debriefHold; }
+
+    /** Take the view for a replay. onAbort() fires once if the map gives it back by itself. */
+    beginDebrief(onAbort) {
+        if (this._debriefHold) return true;
+        if (this.debriefBlocked()) return false;
+        let center = null, zoom = null;
+        try { center = this.map.getCenter(); zoom = this.map.getZoom(); } catch (_) {}
+        this._debriefSaved = { center, zoom, autoPan: this._autoPan, followHold: this._followHold };
+        this._debriefHold = true;
+        this._debriefOnAbort = typeof onAbort === 'function' ? onAbort : null;
+        try {
+            // Hide today's traffic, radar, lightning and METAR dots (CSS only; endDebrief removes the class).
+            const el = typeof this.map.getContainer === 'function' ? this.map.getContainer() : null;
+            if (el) el.classList.add('debrief-live-hidden');
+            // Off the map (FIS-B alert banners, the advisory toast and list, the WX badge): a page-level class.
+            document.body.classList.add('debrief-replay');
+            if (this._trafficPopup) { this.map.closePopup(this._trafficPopup); this._trafficPopup = null; }
+            // Any open map popup (TFR, advisory, NOTAM, airspace) shows today's data.
+            this.map.closePopup();
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `beginDebrief hide live layers failed: ${err?.message || err}`); } catch (_) {}
+        }
+        try {
+            // Restyle the SUA areas without today's NOTAM activation (VectorMapLayers reads the container class).
+            this._vectorLayers?._scheduleUpdate?.();
+        } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `beginDebrief sua restyle failed: ${err?.message || err}`); } catch (_) {}
+        }
+        if (this._autoPanBtn) this._autoPanBtn.style.display = 'none';
+        this._installDebriefListener();
+        return true;
+    }
+
+    /**
+     * Give the view back. Idempotent; every step runs even if one throws. Never
+     * writes Settings.autoPan. releaseHold (fail-safe abort only): the pre-debrief
+     * follow hold is dropped, not restored -- flight is starting and the hold has
+     * no timeout, so restoring it would leave the map not following in the air.
+     */
+    endDebrief(releaseHold = false) {
+        if (!this._debriefHold) return;
+        const saved = this._debriefSaved || {};
+        this._debriefHold = false;
+        this._debriefSaved = null;
+        this._debriefOnAbort = null;
+        const step = (name, fn) => {
+            try { fn(); } catch (err) {
+                try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `endDebrief ${name} failed: ${err?.message || err}`); } catch (_) {}
+            }
+        };
+        step('live layers', () => { this.map.getContainer().classList.remove('debrief-live-hidden'); });
+        step('off-map advisories', () => { document.body.classList.remove('debrief-replay'); });
+        step('popup', () => { this.map.closePopup(); });   // a popup opened in the replay lacks today's TFRs / NOTAM status
+        step('sua restyle', () => { this._vectorLayers?._scheduleUpdate?.(); });   // today's NOTAM activation back
+        step('listener', () => this._removeDebriefListener());
+        step('restore', () => { this._autoPan = saved.autoPan; this._followHold = releaseHold === true ? false : saved.followHold; });
+        step('button', () => { if (this._autoPanBtn) this._autoPanBtn.style.display = ''; });
+        step('refresh', () => this._refreshAutoPanBtn());
+        step('view', () => {
+            if (saved.center && Number.isFinite(saved.zoom)) this.map.setView(saved.center, saved.zoom, { animate: false });
+        });
+        step('pan', () => {
+            const pos = this._ownshipVisible ? this.ownshipMarker?.getLatLng?.() : null;
+            if (!pos) return;
+            if (this._firstPanPending && !CockpitMap.offScreen()) {
+                // The first-fix pan skipped during the debrief (off screen it stays pending for _onScreenChange).
+                this._firstPanPending = false;
+                this.map.panTo(pos, { animate: false });
+            } else if (this._autoPan && !this._followHold) {
+                this.map.panTo(pos, { animate: false });
+            }
+        });
+    }
+
+    /** Fail-safe exit: end the debrief (releasing the follow hold), then tell the owner (once). */
+    _abortDebrief() {
+        if (!this._debriefHold) return;
+        const cb = this._debriefOnAbort;
+        this.endDebrief(true);
+        try { if (cb) cb(); } catch (err) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `onAbort failed: ${err?.message || err}`); } catch (_) {}
+        }
+    }
+
+    _installDebriefListener() {
+        if (!this._debriefStartedHandler) {
+            this._debriefStartedHandler = () => this._abortDebrief();
+            window.addEventListener('flightsync:started', this._debriefStartedHandler);
+        }
+        // Engine start ends the replay even with no recorder or Stratux (Pi only).
+        const eng = window.app?.engineClient;
+        if (!this._debriefEngineHandler && typeof eng?.addEventListener === 'function') {
+            this._debriefEngineHandler = () => {
+                try { if (this._debriefHold && this._debriefEngineRunning()) this._abortDebrief(); } catch (_) {}
+            };
+            this._debriefEngineTarget = eng;
+            eng.addEventListener('engine:data', this._debriefEngineHandler);
+        }
+    }
+
+    _removeDebriefListener() {
+        if (this._debriefStartedHandler) {
+            window.removeEventListener('flightsync:started', this._debriefStartedHandler);
+            this._debriefStartedHandler = null;
+        }
+        if (this._debriefEngineHandler) {
+            const t = this._debriefEngineTarget, h = this._debriefEngineHandler;
+            this._debriefEngineHandler = null;
+            this._debriefEngineTarget = null;
+            t?.removeEventListener?.('engine:data', h);
+        }
+    }
+
     /** Stop following own-ship until released. Auto-pan off: nothing to hold (the button would need two taps). */
     _holdFollow() {
+        if (this._debriefHold) return;
         if (!this._autoPan) return;
         this._followHold = true;
         this._refreshAutoPanBtn();
@@ -1479,6 +1668,7 @@ class CockpitMap {
     _onScreenChange(e) {
         if (!e?.onScreen) return;
         this._updateTraffic();
+        if (this._debriefHold) return;   // the replay owns the view; _firstPanPending stays for after it
         const pos = this.ownshipMarker?.getLatLng?.();
         // Not while held (a planner is showing a fix): the map jumped back to own-ship.
         if (((this._autoPan && !this._followHold) || this._firstPanPending) && pos) this.map.panTo(pos, { animate: false });
@@ -1621,6 +1811,7 @@ class CockpitMap {
      * Checks if the tap is near a traffic marker.
      */
     _onTrafficTap(containerPt) {
+        if (this._debriefHold) return false;   // today's traffic is hidden during a replay
         const HIT_PX = 40;
         let bestDist = HIT_PX;
         let bestIcao = null;
@@ -2340,6 +2531,11 @@ CockpitMap.TRAFFIC_RENDER_MS = 500;
 // Auto-pan: re-centre at most this often, once own-ship is this far off centre (B2).
 CockpitMap.FOLLOW_MIN_MS = 500;
 CockpitMap.FOLLOW_MIN_DRIFT_PX = 2;
+// Debrief fail-safe: own-ship at or above this ground speed (kt) ends a replay; it can't start within FRESH_MS of it.
+CockpitMap.DEBRIEF_GS_KT = 10;
+CockpitMap.DEBRIEF_GS_FRESH_MS = 5000;
+CockpitMap.DEBRIEF_RPM = 500;                  // FlightRecorder.RPM_START_THRESHOLD
+CockpitMap.DEBRIEF_ENGINE_FRESH_MS = 5000;     // FlightRecorder.FRESH_DATA_MS
 CockpitMap.PILOT_DRAG_PX = 20;       // a drag this far holds follow; less is a tap (CLAUDE.md: >20 px = drag)
 // Debounced map-layer refreshes run at most this long after the first request (B2).
 CockpitMap.LAYER_MAX_WAIT_MS = 2000;

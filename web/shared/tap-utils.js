@@ -20,7 +20,7 @@ let _wireTapLastTouchAt = 0;
 // map container rather than going through Leaflet's popup system). Add a new
 // selector HERE, not to each map touch-handler file individually, when a
 // future popup/button mounts directly into the map container the same way.
-const MAP_OVERLAY_SELECTORS = ['.leaflet-popup', '.airspace-alert-popup'];
+const MAP_OVERLAY_SELECTORS = ['.leaflet-popup', '.airspace-alert-popup', '.fr-bar'];
 
 function isTapOnMapOverlay(target) {
     return MAP_OVERLAY_SELECTORS.some(sel => target?.closest?.(sel));

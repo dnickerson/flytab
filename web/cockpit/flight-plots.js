@@ -34,6 +34,15 @@ class FlightPlots {
     /** vs normal gap band labels (R20): ticks' size and weight, inset from the band's left edge. */
     static BAND_FONT = '500 12px Roboto, sans-serif';
     static BAND_PAD_PX = 6;
+    /** Chart label for a recorded event code (FlightRecorder.EVENT_CODES). */
+    static EVENT_LABELS = { runup_start: 'RUN-UP', runup_end: 'RUN-UP END', mag_L: 'L', mag_R: 'R', mag_BOTH: 'BOTH' };
+    /** A cell can hold several codes joined with '|' (marks tapped within one row): each is mapped, joined with ' · '; unknown text is cut to 12 characters. */
+    static eventLabel(text) {
+        return String(text).split('|').map((part) => {
+            const s = part.trim();
+            return Object.prototype.hasOwnProperty.call(FlightPlots.EVENT_LABELS, s) ? FlightPlots.EVENT_LABELS[s] : s.slice(0, 12).trimEnd();
+        }).filter(Boolean).join(' · ');
+    }
     /** Actual lines are a trailing average over this window unless smoothing is 'raw'. */
     static SMOOTH_MS = 30000;
     /** A vs normal axis with no residual at all (or a flat one) spans ±this many °F around 0. */
@@ -43,6 +52,12 @@ class FlightPlots {
     static FETCH_TIMEOUT_MS = 15000;
     /** IndexedDB open/delete can hang (CLAUDE.md "IDB transaction hang"): give up and run without the cache. */
     static STORE_TIMEOUT_MS = 10000;
+    static REASON_NO_GPS = 'No GPS position in this recording';
+    static REASON_BLOCKED = 'Not available during a flight';
+    static REASON_ENGINE = 'Not available with the engine running';
+    static REASON_SAVING = 'Saving the last flight \u2014 try again in a moment';
+    /** CockpitMap.debriefBlocked() codes; any other truthy code reads as REASON_BLOCKED. */
+    static BLOCK_REASONS = { engine: FlightPlots.REASON_ENGINE, saving: FlightPlots.REASON_SAVING };
     static PINCH_MIN_PX = 40;                         // horizontal finger gap below this counts as this
 
     constructor() {
@@ -55,6 +70,7 @@ class FlightPlots {
         this._keyEls = [];                             // per lane: [{ name, side, val, unit, key }] legend key elements
         this._readoutT = null;                         // the cursor's time; null before the first tap
         this._marks = [];                              // attention marks of the open flight (shading)
+        this._events = [];                             // [{ t, text }] run-up / magneto events of the open flight
         this._resid = null;                            // { model, data, cols }: vs normal series of the open flight
         this._smooth = null;                           // { data, half, cols }: 30 s averages of the open flight
         this._chartsModel = null;                      // the model the lanes were drawn with
@@ -76,6 +92,8 @@ class FlightPlots {
         this._maintenance = [];
         this._overview = null;                         // FlightPlotsOverview of the open flight
         this._marksDone = Promise.resolve();           // the open flight's mark computation (tests await it)
+        this._replay = null;                           // FlightReplay, made on the first Map tap
+        this._awayEls = [];                            // pages hidden (.debrief-away) while the map replay shows
         this._buildDOM();
     }
 
@@ -92,6 +110,7 @@ class FlightPlots {
     }
 
     show() {
+        this._endReplay();
         this._makeVisible();
         this._token++;                         // drop a pending open()
         this._closePicker();
@@ -104,6 +123,7 @@ class FlightPlots {
     }
 
     async open(name) {
+        this._endReplay();
         this._makeVisible();
         const tok = ++this._token;
         this._listToken++;                     // stop the list's cache work: this file is wanted now
@@ -152,6 +172,7 @@ class FlightPlots {
         this._range = { min: this._bounds.min, max: this._bounds.max };
         this._readoutT = null;
         this._showView('plot');
+        this._refreshViewSwitch();
         this._setTitle(name, this._bounds);
         this._setNote(data.dropped);
         this._buildOverview(data);
@@ -162,6 +183,7 @@ class FlightPlots {
     }
 
     hide() {
+        this._endReplay();
         if (!this._el.classList.contains('visible')) return;   // not open: leave the map controls to whoever hid them
         this._token++;
         this._listToken++;                     // the cache pipeline stops before its next file
@@ -252,6 +274,16 @@ class FlightPlots {
         this._editBtn = this._button('fp-edit-charts', 'Edit charts', () => this._setEditing(!this._editing));
         this._editBtn.setAttribute('aria-pressed', 'false');
         this._toolsEl.append(seg, this._smoothEl, this._addChartBtn, this._editBtn);
+        // Map | Engine: the same flight on the live map (replay) or as engine plots. Plot view only.
+        this._viewSegEl = this._el_('div', 'fp-view-seg');
+        this._viewSegEl.setAttribute('aria-label', 'View');
+        this._viewMapBtn = this._button('fp-view-map', 'Map', () => this._openMap());
+        this._viewEngineBtn = this._button('fp-view-engine', 'Engine', () => {});   // already on the engine view
+        this._viewEngineBtn.setAttribute('aria-pressed', 'true');
+        this._viewMapBtn.setAttribute('aria-pressed', 'false');
+        this._viewSegEl.append(this._viewMapBtn, this._viewEngineBtn);
+        this._reasonEl = this._el_('div', 'fp-view-reason');   // why Map is unavailable, under the title bar
+        this._reasonEl.style.display = 'none';
         const actions = this._el_('div', 'logbook-header-actions');
         // wireIsolatedTap cancels the browser's click after the touch: the page is gone by then, and the
         // click would land on the page underneath (the logbook's own ✕ sits at the same spot and closes on click).
@@ -264,7 +296,7 @@ class FlightPlots {
             onMaintenance: () => this._openMaintenance(),
         });
         actions.append(this._list.maintenanceButton, close);
-        header.append(this._flightsBtn, titleWrap, this._toolsEl, actions);
+        header.append(this._flightsBtn, titleWrap, this._viewSegEl, this._toolsEl, actions);
 
         this._msgEl = this._el_('div', 'fp-msg-view');
         this._msgTextEl = this._el_('div', 'logbook-empty fp-message');
@@ -279,9 +311,117 @@ class FlightPlots {
         this._setNote(0);
         this._wireGestures(this._chartsEl);
 
-        el.append(header, this._listEl, this._msgEl, this._plotEl);
+        el.append(header, this._reasonEl, this._listEl, this._msgEl, this._plotEl);
         document.body.appendChild(el);
         this._showView('list');
+    }
+
+    // ========== Map / Engine switch (flight replay) ==========
+
+    _cockpitMap() { return (window.app && window.app.cockpitMap) || null; }
+
+    /** Why Map cannot open now, or null: no GPS in the recording, or an aircraft in flight (re-checked per tap). */
+    _mapUnavailableReason() {
+        if (!this._data || typeof FlightReplayData === 'undefined' || !FlightReplayData.hasPosition(this._data)) {
+            return FlightPlots.REASON_NO_GPS;
+        }
+        const cm = this._cockpitMap();
+        if (!cm || typeof FlightReplay === 'undefined') return FlightPlots.REASON_BLOCKED;
+        try {
+            const code = cm.debriefBlocked();
+            if (!code) return null;
+            return FlightPlots.BLOCK_REASONS[code] || FlightPlots.REASON_BLOCKED;
+        } catch { return FlightPlots.REASON_BLOCKED; }
+    }
+
+    _setViewReason(why) {
+        this._viewMapBtn.setAttribute('aria-disabled', why ? 'true' : 'false');
+        this._viewMapBtn.classList.toggle('fp-off', !!why);
+        this._viewMapBtn.title = why || '';
+        this._reasonEl.textContent = why || '';
+        this._reasonEl.style.display = why ? '' : 'none';
+    }
+
+    _refreshViewSwitch() { this._setViewReason(this._mapUnavailableReason()); }
+
+    _restoreAway() {
+        for (const e of this._awayEls) e.classList.remove('debrief-away');
+        this._awayEls = [];
+        this._el.classList.remove('debrief-away');
+    }
+
+    _openMap() {
+        if (!this._data) return;
+        const why = this._mapUnavailableReason();
+        this._setViewReason(why);
+        if (why) return;
+        const cm = this._cockpitMap();
+        this._awayEls = [...document.querySelectorAll('.logbook-page.visible')].filter(e => e !== this._el);
+        for (const e of this._awayEls) e.classList.add('debrief-away');
+        this._el.classList.add('debrief-away');
+        this._setMapControlsVisible(true);
+        try {
+            if (this._replay && this._replay.suspended && this._replay.resume(this._readoutT)) return;
+            if (!this._replay) this._replay = new FlightReplay(cm);
+            const started = this._replay.start({
+                data: this._data, momentMs: this._readoutT, name: this._name,
+                onEngine: (ms) => this._showEngine(ms),
+                onAbort: () => this._abortToMap(),
+            });
+            if (started) return;
+        } catch (e) {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', 'openMap failed: ' + (e && e.message ? e.message : e)); } catch (_) {}
+        }
+        this._restoreAway();
+        this._setMapControlsVisible(false);
+        this._setViewReason(FlightPlots.REASON_BLOCKED);
+    }
+
+    /** Back from the map: the replay stays on the map, paused with its bar hidden (Map resumes it). */
+    _showEngine(ms) {
+        try { if (this._replay) this._replay.suspend(); } catch (_) {}
+        this._restoreAway();
+        this._setMapControlsVisible(false);
+        if (!this._data) return;
+        this._setReadout(ms);
+        const t = this._readoutT;
+        if (this._range && Number.isFinite(t) && (t < this._range.min || t > this._range.max)) {
+            const w = this._range.max - this._range.min;
+            this._setRange({ min: t - w / 2, max: t + w / 2 });
+        }
+        this._refreshViewSwitch();
+    }
+
+    /**
+     * The map ended the replay by itself (engine started, aircraft moving, recording started): back to
+     * the map for flight. Closes only what the replay owns: Flight Data, the pages it set aside (the
+     * logbook or flight upload page behind PLOT ENGINE DATA, which hide() would bring back over the
+     * map) and the airport panel (it may show the recorded METAR). Pages the pilot opened during the
+     * replay without the tab bar (plates, fuel, IFR clearance) stay open. Every step runs even if one throws.
+     */
+    _abortToMap() {
+        const log = (what, e) => {
+            try { if (typeof DiagLog !== 'undefined') DiagLog.log('debrief', `abort to map: ${what} failed: ${e && e.message ? e.message : e}`); } catch (_) {}
+        };
+        const away = this._awayEls.slice();          // hide() empties it
+        try { this.hide(); } catch (e) {
+            log('hide', e);
+            try { this._restoreAway(); } catch (e2) { log('restore', e2); }
+            try { this._el.classList.remove('visible'); } catch (e2) { log('close', e2); }
+            try { this._setMapControlsVisible(true); } catch (e2) { log('controls', e2); }
+        }
+        const app = window.app;
+        for (const comp of [app?.logbook, app?.flightUpload]) {
+            try { if (comp?._el && away.includes(comp._el)) comp.hide(); } catch (e) { log('set-aside page', e); }
+        }
+        try { app?.airportPopup?.close?.(); } catch (e) { log('airport panel', e); }
+        try { app?.tabBar?._setActiveTab?.('map'); } catch (e) { log('tab', e); }
+    }
+
+    /** Idempotent: stop the replay (removes layer and bar, ends the map hold) and bring the hidden pages back. */
+    _endReplay() {
+        try { if (this._replay) this._replay.stop(); } catch (_) {}
+        this._restoreAway();
     }
 
     _showView(view) {
@@ -289,6 +429,8 @@ class FlightPlots {
         this._msgEl.style.display = view === 'message' ? '' : 'none';
         this._plotEl.style.display = view === 'plot' ? '' : 'none';
         this._toolsEl.style.display = view === 'plot' ? '' : 'none';
+        this._viewSegEl.style.display = view === 'plot' ? '' : 'none';
+        if (view !== 'plot') this._setViewReason(null);
         this._flightsBtn.style.display = view === 'plot' ? '' : 'none';
         this._list.maintenanceButton.style.display = view === 'list' ? '' : 'none';
         if (view !== 'plot') {
@@ -365,6 +507,7 @@ class FlightPlots {
     }
 
     _backToList() {
+        this._endReplay();
         this._token++;
         this._closePicker();
         this._destroyCharts();
@@ -584,13 +727,14 @@ class FlightPlots {
             times: data.times,
             alt: alt instanceof Float64Array ? alt : null,
             phases: data.text ? data.text.ml_phase : [],
-            events: FlightAttention.events(data.times, data.text ? data.text.event : []),
+            events: this._events,
             marks,
         };
     }
 
     _buildOverview(data) {
         this._dropOverview();
+        this._events = FlightAttention.events(data.times, data.text ? data.text.event : []);
         if (typeof FlightPlotsOverview === 'undefined') return;
         this._overview = new FlightPlotsOverview(this._overviewEl, { onRange: (r) => this._setRange(r) });
         this._overview.setData(this._stripData(data, []));
@@ -665,6 +809,7 @@ class FlightPlots {
     _dropFlightData() {
         this._data = null;
         this._marks = [];
+        this._events = [];
         this._resid = null;
         this._smooth = null;
         this._chartsModel = null;
@@ -1028,6 +1173,54 @@ class FlightPlots {
                 ctx.restore();
             }
         };
+        // Run-up and magneto marks: a thin dashed vertical line per event in the visible range on
+        // every lane, labelled at the top of the top lane only (a later label that would overlap
+        // the previous one is skipped; its line stays). Drawn under the cursor.
+        const eventsPlugin = {
+            id: 'fpEvents',
+            afterDatasetsDraw(chart) {
+                const evs = self._events;
+                const a = chart.chartArea, x = chart.scales && chart.scales.x;
+                if (!evs || !evs.length || !a || !x) return;
+                const ctx = chart.ctx;
+                ctx.save();
+                ctx.strokeStyle = C.ink2;
+                ctx.lineWidth = 1.5;
+                if (ctx.setLineDash) ctx.setLineDash([5, 4]);
+                let lastRight = -Infinity;
+                const labelled = [];
+                for (const ev of evs) {
+                    if (!(ev.t >= x.min && ev.t <= x.max)) continue;
+                    const px = x.getPixelForValue(ev.t);
+                    if (!(px >= a.left && px <= a.right)) continue;
+                    ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+                    labelled.push({ px, text: FlightPlots.eventLabel(ev.text) });
+                }
+                if (i === 0 && labelled.length) {
+                    if (ctx.setLineDash) ctx.setLineDash([]);
+                    ctx.font = FlightPlots.BAND_FONT;
+                    ctx.fillStyle = C.ink2;
+                    ctx.textBaseline = 'top';
+                    const bandSpans = [];   // pixel spans of the vs normal bands in view (their reason sits at a.top + 4)
+                    for (const b of bands) {
+                        if (!(b.endMs >= x.min && b.startMs <= x.max)) continue;
+                        bandSpans.push([Math.max(a.left, x.getPixelForValue(b.startMs)), Math.min(a.right, x.getPixelForValue(b.endMs))]);
+                    }
+                    for (const l of labelled) {
+                        const w = ctx.measureText ? ctx.measureText(l.text).width : l.text.length * 7;
+                        const rightAlign = l.px + 3 + w > a.right;
+                        const left = rightAlign ? l.px - 3 - w : l.px + 3;
+                        const right = left + w;
+                        if (left < lastRight + 4) continue;   // would overlap the previous label
+                        const onBand = bandSpans.some(([xa, xb]) => right > xa && left < xb);
+                        ctx.textAlign = rightAlign ? 'right' : 'left';
+                        ctx.fillText(l.text, rightAlign ? l.px - 3 : l.px + 3, a.top + (onBand ? 20 : 2));   // recorded text, canvas text
+                        lastRight = right;
+                    }
+                }
+                ctx.restore();
+            }
+        };
         // Under the lines: in vs normal each stretch without a normal as a grey band with its
         // reason (R20), then each attention mark's span in amber at 13 %, then the zero line of
         // a vs normal axis.
@@ -1149,7 +1342,7 @@ class FlightPlots {
                         ticks: { ...tick(C.muted), maxTicksLimit: 5 } }
                 }
             },
-            plugins: [linesPlugin, shadePlugin, cursorPlugin]
+            plugins: [linesPlugin, shadePlugin, eventsPlugin, cursorPlugin]
         });
     }
 

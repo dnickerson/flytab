@@ -4,7 +4,7 @@
  * wind entry). DOM/SVG wiring is verified in-browser, not here — these
  * tests cover only the parts that are pure functions of their inputs.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -389,6 +389,29 @@ describe('WindCompass METAR states', () => {
         const el = container.querySelector('.wc-metar-age');
         expect(el.textContent).toContain('FISB METAR');
         expect(el.textContent).toContain('STALE');
+    });
+
+    it('a live METAR (no nowMs) is aged from the tablet clock', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(Date.parse('2026-12-19T15:00:00Z'));
+            const { container } = render({ source: 'fisb', metar: { decoded: { wind_dir: 260, wind_speed: 8, observed_at: '2026-12-19T14:53:00Z' } } });
+            const el = container.querySelector('.wc-metar-age');
+            expect(el.textContent).toContain('METAR 1453Z (7m ago)');
+            expect(el.textContent).not.toContain('STALE');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('a replay METAR (nowMs) is aged from the replay moment, not the tablet clock', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(Date.parse('2026-12-19T15:00:00Z'));
+            const { container } = render({ source: 'recorded', nowMs: Date.parse('2026-12-18T19:42:00Z'),
+                metar: { decoded: { wind_dir: 270, wind_speed: 8, observed_at: '2026-12-18T19:35:00Z' } } });
+            const el = container.querySelector('.wc-metar-age');
+            expect(el.textContent).toContain('RECORDED METAR 1935Z (7m ago)');
+            expect(el.textContent).not.toContain('STALE');
+        } finally { vi.useRealTimers(); }
     });
 
     it('explains, rather than drawing an empty rose, when no runway id has a heading', () => {
