@@ -759,7 +759,7 @@ During the approach, tap **APT** tab instead for quick access to all plates for 
 
 ### Loading an approach into your route
 
-From a plate, tap **LOAD** and pick the IAF/transition. LOAD loads the procedure on the plate you are looking at: type, runway and Y/Z letter must all match. If no procedure in the CIFP data matches the plate, FlyTab lists all of the airport's procedures for you to choose from, rather than guessing. (Before v13.79, LOAD on an RNAV plate could load the ILS to the same runway.) **Compare the fixes with the plate after loading.**
+From a plate, tap **LOAD** and pick the IAF/transition. LOAD loads the procedure on the plate you are looking at: type, runway and Y/Z letter must all match. If no procedure in the CIFP data matches the plate, FlyTab lists all of the airport's procedures for you to choose from, rather than guessing. (Before v13.80, LOAD on an RNAV plate could load the ILS to the same runway.) **Compare the fixes with the plate after loading.**
 
 On an RNAV (GPS) plate the list can also show **Direct to** the fix where the transitions join the final course, e.g. *Direct to GIDPE — only when cleared by ATC* on the KBEH RNAV 28. It loads the approach from that fix, without an IAF. Use it only when ATC has cleared you direct to that fix.
 
