@@ -363,6 +363,7 @@ class ConfigEditor {
             // runway fix -> airport) are timed at this speed. Not approach_speed_kt,
             // the landing speed, which app.js syncs from the flywhere profile.
             'instrument_approach_ias_kt': { type: 'number', label: 'Instrument Approach Speed (KIAS)', min: 60, max: 160 },
+            'instrument_approach_pwr_pct': { type: 'number', label: 'Instrument Approach Power, Level (%)', min: 40, max: 75 },
             'fuel_capacity_gal': { type: 'number', label: 'Fuel Capacity (gal)', min: 10, max: 200, step: 0.5 },
             // climb_gph and descent_gph drive route-table and planning-library fuel
             // projections but were previously absent from this editor. SAVE CONFIGURATION

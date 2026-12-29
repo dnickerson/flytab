@@ -43,8 +43,11 @@ const isApproachFix = (w) => w?.proc === 'APPROACH' || w?.proc === true;
 /**
  * The profile flown on approach legs: every phase at the instrument approach
  * speed (fuelPhases.approach.ias_kt), never above the cruise IAS (faster than
- * cruise would plan less fuel than en route); burns unchanged. Null when the
- * profile has no approach speed.
+ * cruise would plan less fuel than en route). Climb and descent burns are
+ * unchanged. Level flight is at the approach power (fuelPhases.approach
+ * percent_power / gph / rpm / mp), not the cruise power: Dana, 2026-12-29, leaves
+ * the power at 50% or lower when level on an approach. A profile with only a speed
+ * keeps the cruise burn. Null when the profile has no approach speed.
  * @param {any} profile
  */
 function approachProfileOf(profile) {
@@ -54,8 +57,11 @@ function approachProfileOf(profile) {
     const ias = Number.isFinite(cruiseIas) && cruiseIas > 0 ? Math.min(set, cruiseIas) : set;
     if (!fp || !Number.isFinite(ias) || ias <= 0) return null;
     const at = (ph) => (ph ? { ...ph, ias_kt: ias } : ph);
+    const { ias_kt: _speed, ...power } = fp.approach;
+    // Never less fuel over the ground than the same distance en route.
+    if (power.gph && fp.cruise?.gph && cruiseIas > 0) power.gph = Math.max(power.gph, fp.cruise.gph * ias / cruiseIas);
     return { ...profile, cruise_ias: ias,
-             fuelPhases: { ...fp, climb: at(fp.climb), cruise: at(fp.cruise), descent: at(fp.descent) } };
+             fuelPhases: { ...fp, climb: at(fp.climb), cruise: at({ ...fp.cruise, ...power }), descent: at(fp.descent) } };
 }
 
 /**
@@ -144,8 +150,10 @@ const RV9A_FALLBACK = {
         descent: { gph: 6.9, ias_kt: 170, rate_fpm: 700, percent_power: 50,
                    mixture: 'LOP', rpm: 2400, mp: 14 },
         // Instrument approach speed: approach legs are timed at it (aircraft
-        // performance instrument_approach_ias_kt, default 90).
-        approach: { ias_kt: 90 },
+        // performance instrument_approach_ias_kt, default 90). Level on the approach
+        // is at 50% power (instrument_approach_pwr_pct) and the measured p85 burn
+        // at that power, the descent's.
+        approach: { ias_kt: 90, gph: 6.9, percent_power: 50, rpm: 2390, mp: 16.7 },
     },
 };
 
@@ -507,7 +515,8 @@ export class RoutePlanner {
             // Approach leg (Dana, 2026-10-30: "approaches are timed and flown at 90 KIAS
             // or 120 KIAS"): from an approach fix to an approach fix, or the landing leg
             // (runway fix -> airport). The leg into the first approach fix is en route.
-            // Every phase on it at the instrument approach speed; burns unchanged.
+            // Every phase on it at the instrument approach speed, level parts at the
+            // approach power (approachProfileOf).
             const approachLeg = !!approachProfile && isApproachFix(a) && (isApproachFix(b)
                 || (RWY_FIX_RE.test(a.id ?? '') && (endingAtGround || b.type === 'APT')));
             const legProfile = approachLeg ? approachProfile : profile;
@@ -703,7 +712,7 @@ export class RoutePlanner {
                 windKt:      (windDir !== null && windSpd !== null)
                              ? Math.round(gs - tas)
                              : undefined,
-                percentPwr:  Math.round(pctPower * 100),
+                percentPwr:  (approachLeg && fp?.cruise?.percent_power) || Math.round(pctPower * 100),
                 timeHrs:     decomp.totalTimeHrs,
                 fuelGal:     decomp.totalFuelGal,
                 fuelRemGal:  fuelRem,

@@ -53,6 +53,30 @@ async function planViaPanel() {
         { departureTime: new Date('2026-10-30T15:00:00Z'), pctPower: 65 });
 }
 
+describe('instrument_approach_pwr_pct setting (Dana, 2026-12-29: 50% or lower level on the approach)', () => {
+    const approach = (perf, sel) => {
+        useAircraft(perf);
+        return new RoutePlannerPanel(document.createElement('div'), null, null)._profileForPower(sel).fuelPhases.approach;
+    };
+    it('50% by default at every selected cruise power, with the measured descent burn', () => {
+        for (const sel of [55, 60, 65, 70, 75]) {
+            expect(approach({}, sel)).toEqual({ ias_kt: 90, percent_power: 50, gph: 6.9, rpm: 2390, mp: 16.7 });
+        }
+        expect(approach({ instrument_approach_pwr_pct: undefined }, 75).percent_power).toBe(50);
+    });
+    it('lower is used; bad values are 50; never above the selected cruise power', () => {
+        expect(approach({ instrument_approach_pwr_pct: 45 }, 65)).toMatchObject({ percent_power: 45, gph: 6.9 });
+        for (const bad of [0, -5, 'abc', '', null]) expect(approach({ instrument_approach_pwr_pct: bad }, 65).percent_power).toBe(50);
+        expect(approach({ instrument_approach_pwr_pct: 75 }, 65)).toEqual({ ias_kt: 90 });   // keeps the 65% cruise
+    });
+    it('Configuration -> Aircraft shows it', () => {
+        const ed = new ConfigEditor(document.createElement('div'));
+        ed._cockpitConfig = {}; ed._aircraftConfig = JSON.parse(JSON.stringify(AIRCRAFT)); ed._render();
+        expect(ed._el.querySelector('#ce-aircraft-instrument_approach_pwr_pct').value).toBe('50');
+        expect(CockpitConfigClass.AIRCRAFT_DEFAULTS.performance.instrument_approach_pwr_pct).toBe(50);
+    });
+});
+
 describe('instrument_approach_ias_kt setting', () => {
     it('aircraft-config.json and the built-in defaults carry 90; approach_speed_kt is untouched', () => {
         expect(AIRCRAFT.performance.instrument_approach_ias_kt).toBe(90);

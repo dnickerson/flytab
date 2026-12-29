@@ -304,6 +304,26 @@ describe('#190 approach legs at the instrument approach speed', () => {
         expect(fast.summary.totalEteHrs).toBeLessThan(at90.summary.totalEteHrs);
     });
 
+    // Dana, 2026-12-29: "I leave the power setting at 50% or lower" level on the approach.
+    it('level on an approach leg is 50% power at the measured 6.9 gph, whatever the cruise power', () => {
+        const crz = (p, a, b) => legOf(p, a, b).segments.find((x) => x.phase === 'CRZ');
+        expect(crz(at90, 'SAPSE', 'WITUR')).toMatchObject({ percent_power: 50, gph: 6.9, rpm: 2390, mp: 16.7 });
+        expect(legOf(at90, 'SAPSE', 'WITUR').percentPwr).toBe(50);
+        expect(crz(at90, 'KCLT', 'SAPSE').percent_power).toBe(65);      // into the first approach fix: en route
+        // a leg level all the way
+        const level = planner.recomputeLegs({ departure: 'KCLT', destination: 'KLKR',
+            waypoints: [KCLT, P({ ...SAPSE, altFt: 2100 }), P(WITUR), P(RW24), KLKR] }, null, { departureTime });
+        expect(shape(legOf(level, 'SAPSE', 'WITUR'))).toEqual(['CRZ 2100->2100']);
+        expect(crz(level, 'SAPSE', 'WITUR')).toMatchObject({ percent_power: 50, gph: 6.9 });
+    });
+
+    it('at any approach speed the approach plans at least the en-route fuel', () => {
+        for (const ias of [60, 90, 120, 140, 160]) {
+            const p = planner.recomputeLegs(procPlan(), RV9A_COPY(ias), { departureTime });
+            expect(p.summary.totalFuelGal).toBeGreaterThanOrEqual(plain.summary.totalFuelGal - 1e-9);
+        }
+    });
+
     it('STAR fixes (proc STAR) are not approach legs: unchanged', () => {
         const star = planner.recomputeLegs(procPlan((w) => ({ ...w, proc: 'STAR' })), null, { departureTime });
         expect(star.legs).toEqual(plain.legs);
@@ -346,7 +366,7 @@ function RV9A_COPY(apprIas) {
             climb:   { gph: 15,  ias_kt: 120, rate_fpm: 1500, percent_power: 100, rpm: 2700, mp: 28 },
             cruise:  { gph: 8.4, ias_kt: 140, percent_power: 65, rpm: 2400, mp: 22 },
             descent: { gph: 6.9, ias_kt: 170, rate_fpm: 700, percent_power: 50, rpm: 2400, mp: 14 },
-            approach: { ias_kt: apprIas },
+            approach: { ias_kt: apprIas, gph: 6.9, percent_power: 50, rpm: 2390, mp: 16.7 },
         },
     };
 }
