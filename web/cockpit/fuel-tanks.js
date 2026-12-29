@@ -415,9 +415,11 @@ class FuelTanksDisplay {
         this._dom.initPanel.style.display = 'flex';
         this._initPanelDirty = false;
         this._initPanelMode = 'preflight';
+        this._panelInitAt = state?.initialized_at ?? null;
     }
 
     _applyInit() {
+        if (!this._initPanelMode) return; // box already closed (superseded or cancelled)
         const leftGal = parseFloat(this._dom.initL.value);
         const rightGal = parseFloat(this._dom.initR.value);
         if (isNaN(leftGal) || isNaN(rightGal) || leftGal < 0 || rightGal < 0) return;
@@ -444,6 +446,7 @@ class FuelTanksDisplay {
         this._dom.initPanel.style.display = 'flex';
         this._initPanelDirty = false;
         this._initPanelMode = 'recovery';
+        this._panelInitAt = state.initialized_at ?? null;
     }
 
     /* ------------------------------------------------------------------
@@ -458,6 +461,15 @@ class FuelTanksDisplay {
         if (this._initPanelDirty) return; // pilot is mid-edit — don't overwrite with a live value
         const state = FuelTankState.getState();
         if (!state) return;
+        // A new init() made elsewhere (APPLY TIC, RECORD FUEL STOP) while the box is
+        // open IS the fuel entry it was asking for: close it. Left open, its CONFIRM /
+        // SET re-ran init() with the same gallons seconds later and the K-factor
+        // excluded every leg as a tracker reset (tablet, 2026-12-21: 5 of 5 legs).
+        if ((state.initialized_at ?? null) !== this._panelInitAt) {
+            this._dom.initPanel.style.display = 'none';
+            this._initPanelMode = null;
+            return;
+        }
         this._dom.initL.value = state.left_gal.toFixed(1);
         this._dom.initR.value = state.right_gal.toFixed(1);
         this._initSelectedTank = state.active_tank;

@@ -198,10 +198,13 @@ describe('measurement record', () => {
         expect(h[0].variance_gal).toBe(0.6);
         expect(h[0].accuracy).toBe('excellent');
         expect(h[0].tracked_gal).toBe(11);
-        // The history list marks it as a fuel stop.
-        const row = overlay._dom.histBody.querySelector('tr');
-        expect(row.classList.contains('fo-hist-row-stop')).toBe(true);
-        expect(row.querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +22.0 gal');
+        // The history list shows the stop as its own row (since 2026-12-21), under the
+        // tic reading taken after fuelling, which carries no second tag.
+        const [ticRow, stopRow] = overlay._dom.histBody.querySelectorAll('tr');
+        expect(ticRow.classList.contains('fo-hist-row-stop')).toBe(false);
+        expect(ticRow.querySelector('.fo-hist-stop')).toBeNull();
+        expect(stopRow.classList.contains('fo-hist-row-stop')).toBe(true);
+        expect(stopRow.querySelector('.fo-hist-stop').textContent).toBe('FUEL STOP +22.0 gal');
     });
 
     it('a new record with tracked_gal: null shows -- as TRACKED and is not counted (no edm_gal fallback)', () => {
